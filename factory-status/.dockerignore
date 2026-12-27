@@ -1,0 +1,12 @@
+.git
+.gitignore
+.gitlab-ci.yml
+.dockerignore
+docs/
+__pycache__/
+*.pyc
+.env
+logs/
+data/
+.vscode/
+.idea/

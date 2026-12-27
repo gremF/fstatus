@@ -1,0 +1,47 @@
+---
+services:
+  consul:
+    image: "hashicorp/consul:{{ consul_master_version }}" # фиксированный тег вместо latest
+    container_name: {{ consul_master_container_name }} # имя контейнера
+    restart: unless-stopped # автостарт после перезагрузки
+    user: "{{ consul_master_uid}}:{{ consul_master_gid}}" # пользователь consul
+    ports:
+      - "{{ consul_master_ui_port }}:8500" # UI, закомментировать есть через Traefik
+      - "8300:8300/tcp" # RPC-связь между серверами
+      - "8301:8301/tcp" # LAN gossip: агенты - сервер (TCP)
+      - "8301:8301/udp" # LAN gossip (UDP)
+      - "8600:8600/udp" # DNS-запросы к Consul
+      - "8600:8600/tcp"
+    volumes:
+      - "{{ consul_master_dir }}/data:/consul/data:rw"
+      - "{{ consul_master_dir }}/config:/consul/config:ro" # только чтение
+    environment:
+      CONSUL_BIND_INTERFACE: "{{ consul_master_interface }}" # имя интерфейса внутри контейнера, для связи между consul нодами
+    entrypoint: ["consul", "agent"] # чем стартуем, c аргументами
+    command:
+      - "-server"                     # режим сервера, не агента
+      - "-advertise={{ consul_master_ip }}" # IP этого сервера
+      - "-ui"                         # включить веб-морду
+      - "-bootstrap-expect={{ consul_master_bootstrap_expect }}" # кворум: минимум серверов; на проде 3+
+      - "-client=0.0.0.0"             # слушаем все
+      - "-datacenter={{ consul_datacenter }}" # имя датацентра, у агентов должно совпадать
+      - "-node={{ consul_master_name }}" # имя consul master ноды
+      - "-data-dir=/consul/data"
+      - "-config-dir=/consul/config"
+      - "-encrypt=${CONSUL_KEY}" # ключ из .env, должен совпадать с агентами
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true # запрет повышения привилегий
+    read_only: true # RO, запись только в /consul/data и tmpfs
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=64m
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: "2.0"
+          pids: 256
+        reservations:
+          memory: 512M
+          cpus: "0.5"

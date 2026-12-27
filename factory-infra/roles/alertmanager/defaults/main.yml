@@ -1,0 +1,29 @@
+---
+# !секреты для ТГ и Email (am_bot_token, am_chat_id, am_smtp_passwd) задаются в group_vars/xx/vault.yml через ansible-vault
+# default переменные для alertmanager
+alertmanager_version: "v0.35.1" # фиксированный тег вместо latest
+alertmanager_container_name: alertmanager # имя контейнера
+alertmanager_dir: /usr/local/bin/docker/alertmanager # mount для контейнера
+alertmanager_uid: 65534 # пользователь nobody внутри образа
+alertmanager_gid: 65534
+alertmanager_port: 9093 # WEB морда, через --web.route-prefix в compose.yaml, только для тестов (открыта локально)
+alertmanager_network: monitoring # внешняя сеть, уже создана compose'ом prometheus
+
+# SMTP Yandex для алертов на почту
+alertmanager_smtp_addr: "smtp.yandex.ru:587" # порт 587 STARTTLS
+alertmanager_smtp_addr_from: "kdme@yandex.ru" # логин Yandex
+alertmanager_smtp_login: "kdme@yandex.ru" # логин SMTP, полный ящик
+alertmanager_smtp_addr_to: "kdme@yandex.ru" # получатель, несколько через запятую
+
+# переменные для prometheus, для контроля однородности стека
+prometheus_version: "v3.17.0" # фиксированный тег вместо latest
+prometheus_container_name: prometheus # имя контейнера
+prometheus_dir: /usr/local/bin/docker/prometheus # mount для контейнера
+prometheus_uid: 65534 # пользователь nobody внутри образа
+prometheus_gid: 65534
+# доп.настройка для резолвинга имен нод
+prometheus_extra_hosts:
+  - "stage-web1:192.168.10.78"
+  - "stage-web2:192.168.10.73"
+  - "prod-db1:192.168.10.77"
+  - "runner-node:192.168.10.74"

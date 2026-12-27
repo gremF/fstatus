@@ -1,0 +1,20 @@
+[Unit]
+Description=MySQL Exporter
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# запуск под пользователем, которого ранее создали
+User={{ mysql_exporter_user }}
+Group={{ mysql_exporter_group }}
+# простой юнит, запуск процесса ExecStart
+Type=simple
+# пароль из env-файла для чтения БД exporter'ом
+EnvironmentFile=/etc/mysql_exporter.env
+# mysql_exporter забирает метрики у mariadb и отдает на порт exporter'a
+ExecStart={{ mysql_exporter_bin }} --mysqld.address={{ mysql_exporter_ip }}:{{ mysql_exporter_port }} --mysqld.username={{ mysql_exporter_user }} --web.listen-address=:{{ mysql_exporter_metrics_port }}
+# рестарт юнита при падении
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

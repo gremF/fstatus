@@ -1,0 +1,16 @@
+---
+# выполняется только тогда, когда другая задача сообщила о запуске через notify
+# рестарт только при изменении конфига, один раз в конце play
+
+- name: Restart ssh.socket # в notify ссылается с учетом регистра
+  ansible.builtin.systemd:
+    name: ssh.socket
+    state: restarted
+    daemon_reload: true
+  failed_when: false # ssh.socket может отсутствовать, продолжаем плей
+
+- name: Restart ssh.service # в notify ссылается с учетом регистра
+  ansible.builtin.systemd:
+    name: ssh.service
+    state: restarted
+    daemon_reload: true

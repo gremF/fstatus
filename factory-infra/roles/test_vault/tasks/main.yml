@@ -1,0 +1,10 @@
+# тестовый ansible vault
+---
+- name: Create .secrets.cnf
+  ansible.builtin.template:
+    src: .secrets.cnf.j2 # Jinja2-шаблон с доп. расширением .j2
+    dest: "{{ secrets_cnf_path }}" # default перменная
+    owner: root
+    group: root
+    mode: "0600"
+  become: true

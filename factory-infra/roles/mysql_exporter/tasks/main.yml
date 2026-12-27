@@ -1,0 +1,134 @@
+---
+# установка пользователя и бинарника
+- name: Install mysql_exporter
+  become: true
+  block:
+    # создаем пользователя, если его нет
+    - name: Create mysql_exporter user
+      ansible.builtin.user:
+        name: "{{ mysql_exporter_user }}" # default переменная
+        create_home: false # без $HOME
+        shell: /usr/sbin/nologin # и без shell'a
+        system: true
+
+    # проверяем установленную версию: ставим/обновляем только если бинарника нет или другая версия
+    - name: Check mysql_exporter version
+      ansible.builtin.command: "{{ mysql_exporter_bin }} --version" # default переменная
+      register: check_bin
+      changed_when: false # сама проверка ничего не меняет, статус ansible ok
+      failed_when: false # если бинарника нет - продолжаем плей
+
+    # качаем бинарник в tmp, распаковываем и закидываем в PATH, после директорию очищаем
+    # оказывается версия у экспортера выводится в stderr
+    - name: Download and install mysql_exporter
+      when: check_bin.rc != 0 or mysql_exporter_version not in (check_bin.stdout | default('')) ~ (check_bin.stderr | default(''))
+      block:
+        - name: Create tmp directory for mysql_exporter
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: mysql_exporter
+          register: bin_tmp
+
+        - name: Download mysql_exporter archive
+          ansible.builtin.get_url:
+            url: "{{ mysql_exporter_bin_url }}" # default переменная
+            dest: "{{ bin_tmp.path }}/mysqld_exporter.tar.gz"
+            mode: "0644"
+
+        - name: Unpack mysql_exporter archive
+          ansible.builtin.unarchive:
+            src: "{{ bin_tmp.path }}/mysqld_exporter.tar.gz"
+            dest: "{{ bin_tmp.path }}"
+            remote_src: true # сообщаем просто распаковать, архив ранее скачан
+
+        - name: Install mysql_exporter bin to PATH
+          ansible.builtin.copy:
+            src: "{{ bin_tmp.path }}/mysqld_exporter-{{ mysql_exporter_version }}.linux-{{ mysql_exporter_arch }}/mysqld_exporter"
+            dest: "{{ mysql_exporter_bin }}"
+            remote_src: true
+            mode: "0755" # делает бинарник исполняемым
+          notify:
+            - Restart mysql_exporter # рестарт только при обновлении бинарника, с учетом регистра в handlers
+
+        # чистим tmp
+        - name: Clean tmp directory
+          ansible.builtin.file:
+            path: "{{ bin_tmp.path }}"
+            state: absent
+          when: bin_tmp.path is defined
+
+# конфиги и systemd сервис
+- name: Configure mysql_exporter
+  become: true
+  block:
+    # создаем пользователя БД, подключение локально
+    - name: Create mysql_exporter db user
+      ansible.mysql.mysql_user:
+        name: "{{ mysql_exporter_user }}"
+        password: "{{ mysql_passwd }}"
+        host: localhost
+        priv: "*.*:PROCESS,REPLICATION CLIENT,SELECT,SLAVE MONITOR" # минимальные требуемые права для метрик
+        state: present
+        login_unix_socket: /run/mysqld/mysqld.sock # https://docs.ansible.com/projects/ansible/latest/collections/ansible/mysql/mysql_user_module.html#examples
+      no_log: true # пароль не светим в логах
+
+    # закидываем пароль в env-файл чтобы exporter мог считывать
+    - name: Deploy mysql_exporter env file
+      ansible.builtin.copy:
+        content: "MYSQLD_EXPORTER_PASSWORD={{ mysql_passwd }}\n" # обьявляем обяз. переменную для пароля в ДБ
+        dest: /etc/mysql_exporter.env
+        owner: root
+        group: root
+        mode: "0600" # только root
+      no_log: true # пароль не светим в логах
+      notify:
+        - Restart mysql_exporter # рестарт при смене пароля
+    
+    # закидываем systemd unit файл
+    - name: Deploy mysql_exporter systemd unit
+      ansible.builtin.template:
+        src: mysql_exporter.service.j2
+        dest: /etc/systemd/system/mysql_exporter.service
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      notify:
+        - Restart mysql_exporter # рестарт при изменении юнита
+
+    # старт и автозагрузка systemd сервиса
+    - name: Ensure mysql_exporter is enabled and running
+      ansible.builtin.systemd:
+        name: mysql_exporter
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    # дабы не делать руками, создаем таргет-файл с префиксом и именем ноды через default переменные на ноде с Prometheus
+    - name: Deploy target file
+      ansible.builtin.template:
+        src: mysql.yaml.j2
+        dest: "{{ mysql_exporter_target_dir }}/{{ mysql_exporter_target_name }}" # default переменная
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true # бекап конфига в случае изменений
+      delegate_to: "{{ mysql_exporter_prom_node }}" # закидываем на ноду с Prometheus
+
+# проверка exporter'a
+# https://docs.ansible.com/ansible/latest/collections/ansible/builtin/uri_module.html
+# https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_loops.html#retrying-a-task-until-a-condition-is-met
+- name: Check mysql_exporter
+  ansible.builtin.uri:
+    url: "http://{{ ansible_facts['default_ipv4']['address'] }}:{{ mysql_exporter_metrics_port }}/metrics" # endpoint метрик
+    status_code: 200 # если не 200 - плей прерывается
+  register: check_metrics
+  retries: 3 # кол-во попыток
+  delay: 2 # задержка между попытками
+  until: check_metrics.status == 200 # условие для успеха
+  changed_when: false
+
+# сообщаем о проверке, если плей не прервался
+- name: Message check result
+  ansible.builtin.debug:
+    msg: "Mysql_exporter работает"

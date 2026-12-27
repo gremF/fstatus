@@ -1,0 +1,17 @@
+[Unit]
+Description=Node Exporter
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# запуск под пользователем, которого ранее создали
+User={{ node_exporter_user }}
+Group={{ node_exporter_group }}
+# простой юнит, запуск процесса ExecStart
+Type=simple
+ExecStart={{ node_exporter_bin }} --web.listen-address=:{{ node_exporter_port }} --collector.textfile.directory={{ textfile_directory }}
+# рестарт юнита при падении
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

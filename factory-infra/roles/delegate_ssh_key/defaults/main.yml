@@ -1,0 +1,16 @@
+---
+# переменные для пользователя на источнике (инициирующая нода)
+user_name: "user72"
+user_home_directory: "/home/{{ user_name }}"
+user_shell: "/bin/bash"
+
+# переменная для записи SSH ключа, создается на инициирующей ноде при создании пользователя
+ssh_key_type: "ed25519" # тип ключа
+ssh_key_file: ".ssh/id_ed25519" # путь относительно home
+
+# целевая нода делегирования: куда и под кем закидываем ключ
+delegate_host: "stage-web1" # имя ноды из inventory
+delegate_ip: "192.168.10.78" # IP цели для ssh-проверки
+delegate_port: 1008 # ssh-порт цели
+delegate_user_name: "root" # под кем логинимся на ноде
+delegate_home_directory: "/root"

@@ -1,0 +1,8 @@
+---
+# выполняется только тогда, когда другая задача сообщила о запуске через notify
+# рестарт только при обновлении бинарника или юнита, один раз в конце play
+- name: Restart mysql_exporter # в notify ссылается с учетом регистра
+  ansible.builtin.systemd:
+    name: mysql_exporter
+    state: restarted
+    daemon_reload: true

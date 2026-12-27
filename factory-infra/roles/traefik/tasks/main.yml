@@ -1,0 +1,175 @@
+---
+# создаем директорию для контейнера
+- name: Create traefik base directory
+  ansible.builtin.file:
+    path: "{{ traefik_base_dir }}" # указываем путь, default переменная
+    state: directory # тип
+    owner: root # права
+    group: root
+    mode: "0755"
+
+# создаем поддиректории через цикл для traefik, с владельцем из контейнера, иначе не записать acme, логи
+- name: Create traefik subdirectories
+  ansible.builtin.file:
+    path: "{{ traefik_base_dir }}/{{ item }}" # default переменная
+    state: directory
+    owner: "{{ traefik_uid }}" # владелец из контейнера, default переменная
+    group: "{{ traefik_gid }}"
+    mode: "0750"
+  loop:
+    - static
+    - acme
+    - config
+    - auth
+    - logs
+
+# создаем acme.json для сертификата с правами 0600, а если есть - не трогаем, не меняем
+- name: Create acme.json or ensure exists
+  ansible.builtin.file:
+    path: "{{ traefik_base_dir }}/acme/acme.json"
+    state: touch
+    owner: "{{ traefik_uid }}"
+    group: "{{ traefik_gid }}"
+    mode: "0600"
+    modification_time: preserve # не посл. изменения
+    access_time: preserve # не меняем время посл. доступа
+
+# создаем external сеть monitoring для всего стека, который будет за traefik
+- name: Create external network
+  community.docker.docker_network:
+    name: "{{ traefik_network }}" # default переменная
+    state: present
+
+# устанавливаем необходимое для модуля htpasswd, для создания хешей
+- name: Ensure python3 passlib and bcrypt for htpasswd module
+  ansible.builtin.apt:
+    name:
+      - python3-passlib
+      - python3-bcrypt
+    state: present
+    update_cache: true
+    cache_valid_time: 259200 # 72h
+
+# читаем весь массив данных (логины/пароли) одним запросом на каждый путь в KV Vault'a именно для Traefk - пути для других сервисов не трогаем
+# !Vault при этом, естественно, должен быть распечатан
+- name: Read credentials from Vault
+  community.docker.docker_container_exec: # модуль для выполнения exec внутри контейнера hashicorp-vault
+    container: hashicorp-vault # имя контейнера из роли hashicorp
+    argv: ["vault", "kv", "get", "-mount=kv", "-format=json", "fstatus/traefik/{{ item.path }}"] # запрос и путь до секрета в Vault
+    env:
+      VAULT_TOKEN: "{{ vault_temporary_token }}" # временный token от Vault из group_vars/observability/vault.yml
+  loop:
+    - { path: stage, file: stage }
+    - { path: prod, file: prod }
+    - { path: grafana, file: grafana }
+    - { path: dashboard, file: traefik }
+  register: vault_credentials # обьявляем переменную с данными цикла
+  changed_when: false # данное чтение ничего не меняет, статус ок в ansible
+  failed_when: false # если ошибка, продолжим плей чтобы определять дальнейшее: при sealed (пропускаем) и другие ошибки (fail) ниже в коде
+  no_log: true # credentials не отображаются в логах ansible
+
+# сообщаем если Vault не распечатан по условию через обьявленную переменную vault_credentials
+- name: Message if Vault is sealed
+  ansible.builtin.debug:
+    msg: "Vault не распечатан (sealed). Создание хэшей паролей пропущено. Распечатать Vault и перезапустить playbook."
+  when: (vault_credentials.results | selectattr('rc', 'ne', 0) | map(attribute='stderr', default='') | join(' ')) is search('sealed')
+
+# останавливаем плей при любой ошибке чтения, кроме sealed (условия проверки с учетом регистра в данных)
+- name: Fail if Vault read failed (not sealed)
+  ansible.builtin.fail:
+    msg: "Ошибка чтения данных из Vault, но он распечатан: {{ item.stderr | default('нет stderr') }}. Проверьте на другие причины (доступность, корректность токена, прав доступа, путь к секретам)."
+  loop: "{{ vault_credentials.results }}"
+  when: item.rc != 0 and 'sealed' not in (item.stderr | default('') | lower)
+  no_log: true # credentials не отображаются в логах ansible
+
+# создаём/обновляем хеши паролей через htpasswd (bcrypt)
+- name: Create credentials hashes for auth
+  community.general.htpasswd:
+    path: "{{ traefik_base_dir }}/auth/{{ item.item.file }}" # /auth/{stage,prod,grafana,traefik}
+    name: "{{ (item.stdout | from_json).data.data.username | default('admin') }}"
+    password: "{{ (item.stdout | from_json).data.data.password | default((item.stdout | from_json).data.data.admin_password) }}"
+    crypt_scheme: bcrypt
+    owner: "{{ traefik_uid }}"
+    group: "{{ traefik_gid }}"
+    mode: "0640"
+    state: present # создаёт или обновляет только если пароль изменился
+  loop: "{{ vault_credentials.results }}"
+  when: item.rc == 0 # только при успешном чтении, т.е. Vault распечатан
+  no_log: true # credentials не отображаются в логах ansible
+  notify:
+    - Restart traefik container # при смене пароля в Vault хеш поменяется, перезапускаем контейнер
+
+# создаем файл статической конфигурации traefik.yml с backup'ом при изменениях + триггер при пересоздании контейнера через notify
+- name: Deploy traefik static config
+  ansible.builtin.template:
+    src: traefik.yml.j2
+    dest: "{{ traefik_base_dir }}/static/traefik.yml"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true # бекап traefik.yml в случае изменений с рестартом контейнера через notify
+  notify:
+    - Restart traefik container # учитываем регистр
+
+# узнаем gid группы docker на ноде, чтобы пользователь контейнера мог читать docker.sock
+- name: Get docker gid
+  ansible.builtin.getent:
+    database: group
+    key: docker
+- name: Set docker gid
+  ansible.builtin.set_fact:
+    docker_gid: "{{ ansible_facts.getent_group.docker[1] }}"
+
+# создаем compose.yml с backup'ом при изменениях + триггер при пересоздании контейнера через notify
+- name: Deploy traefik compose.yml
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ traefik_base_dir }}/compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true # бекап docker-compose.yml в случае изменений с рестартом контейнера через notify
+  notify:
+    - Restart traefik container # учитываем регистр
+
+# создаем файлы динамической конфигурации с backup'ом при изменениях + триггер при пересоздании контейнера через notify
+- name: Deploy traefik dynamic configs
+  ansible.builtin.template:
+    src: "{{ item }}"
+    dest: "{{ traefik_base_dir }}/config/{{ item | regex_replace('\\.j2$', '') }}" # убираем .j2 в имени
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true # бекап конфигов в случае изменений с рестартом контейнера через notify
+  loop:
+    - config.yml.j2
+    - basic-auth.yml.j2
+    - default-headers.yml.j2
+    - ipAllowList.yml.j2
+    - rate-limit.yml.j2
+    - tls-options.yml.j2
+  notify:
+    - Restart traefik container # учитываем регистр
+
+# проверка, что контейнер запущен, т.к handler пересоздаёт только при изменении конфигов
+- name: Ensure traefik container is running
+  community.docker.docker_compose_v2:
+    project_src: "{{ traefik_base_dir }}" # параметр модуля, указываеся путь к директории с docker-compose.yml
+    state: present # создаёт и запускает контейнер
+
+# проверяем статус Traefik'a
+- name: Check traefik status
+  community.docker.docker_container_exec: # exec внутри контейнера traefik
+    container: "{{ traefik_container_name }}" # имя контейнера из defaults
+    argv: ["traefik", "healthcheck"] # встроенный healthcheck
+  register: check_result # обьявляем переменную с результатми проверки
+  until: check_result.rc == 0
+  retries: 5
+  delay: 3
+  changed_when: false # ansible status ok
+  failed_when: false
+
+# сообщаем о проверке
+- name: Message check result
+  ansible.builtin.debug:
+    msg: "{{ 'Traefik исправно работает.' if check_result.rc == 0 else 'Traefik не запущен, возможно имеются ошибки: проверить docker ps и docker logs ' + traefik_container_name }}"

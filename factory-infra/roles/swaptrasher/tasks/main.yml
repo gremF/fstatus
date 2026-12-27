@@ -1,0 +1,61 @@
+# updated role: автом. определение пути и имени swap-файла в случае если он активен, default переменная удалена
+# проверяем активен ли swap
+- name: Check active swap
+  ansible.builtin.shell: swapon
+  register: active_swap # сохраняем результат проверки в переменную active_swap
+  changed_when: false # проверка ничего не меняет
+  failed_when: false # не останавливаем плей, если свапа нет
+
+# если активный swap есть, получаем его путь из stdout или ищем в fstab на случай если отключен в ручную
+- name: Get swap path
+  ansible.builtin.shell: |
+    swap_path=$(swapon -s | awk 'NR==2{print $1}')
+    if [ -z "$swap_path" ]; then
+      swap_path=$(grep -v '^\s*#' /etc/fstab | grep -E '^\S+\s+\S+\s+swap\s' | grep -oE '^\S+' | head -1)
+    fi
+    echo -n "$swap_path"
+  register: swap_path_raw # сырой вывод команды для парсинга
+  changed_when: false
+  failed_when: false
+
+# сохраняем путь к swap и имя в переменные
+- name: Set swap path and name
+  # stdout - полный вывод команды, stdout_lines - вывод, но разбитый по строкам, по символу переноса строки \n
+  ansible.builtin.set_fact:
+    swap_path: "{{ swap_path_raw.stdout }}" # полный путь к swap
+    swap_name: "{{ swap_path_raw.stdout | basename }}" # имя swap
+  when: swap_path_raw.stdout | length > 0 # сохраняем только если путь найден
+
+# если активный swap не найден - сообщаем об этом
+- name: Swap is not active
+  ansible.builtin.debug:
+    msg: "Активный swap не найден" # сообщение, если путь пустой
+  when: swap_path is not defined or swap_path | length == 0 # срабатывает, если переменная не создана или строка пустая
+
+# отключаем swap и удаляем только если он оказался активен
+- block:
+    # отключаем swap
+    - name: Disable swap
+      ansible.builtin.shell: "swapoff {{ swap_path }}" # отключаем найденный swap
+      when: swap_path in active_swap.stdout # только если свап действительно активен
+
+    # вычищаем строчку из fstab
+    - name: Remove swap from /etc/fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^{{ swap_path | regex_escape }}\s+\S+\s+swap\s' # ищем строку со swap
+        state: absent # вычищаем
+
+    # удаляем swap-файл
+    - name: Remove swap file
+      ansible.builtin.file:
+        path: "{{ swap_path }}"
+        state: absent # удаляем
+
+    - name: Swap remove result
+      ansible.builtin.debug:
+        msg: "Swap-файл {{ swap_name }} по пути {{ swap_path }} отключён и удалён"
+
+  when:
+    - swap_path is defined # блок выполняется, только если переменная пути создана
+    - swap_path | length > 0 # и строка пути не пустая

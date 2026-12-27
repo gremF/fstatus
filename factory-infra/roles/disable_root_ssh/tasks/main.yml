@@ -1,0 +1,49 @@
+---
+# ищем PermitRootLogin в стандартных ssh конфигах
+- name: Find files with PermitRootLogin that needs changing
+  ansible.builtin.shell:
+    cmd: >-
+      grep -lE '^\s*#*\s*PermitRootLogin(\s+(yes|prohibit-password|without-password)|\s*$)'
+      {{ ssh_config_paths | join(' ') }} 2>/dev/null || true
+  register: grep # обьявляем переменную с результатами
+  changed_when: false # статус ansible ok
+
+# устанавливаем PermitRootLogin no
+- name: Replace PermitRootLogin with no
+  ansible.builtin.shell:
+    cmd: >-
+      sed -E -i 's/^[[:space:]]*#*[[:space:]]*PermitRootLogin.*$/PermitRootLogin no/'
+      {{ grep.stdout_lines | join(' ') }}
+  when: grep.stdout_lines | length > 0 # вывод, разбитый на список строк (list/array)
+  notify: # рестарт ssh только при изменении конфига через handlers
+    - Restart ssh.socket # в notify ссылается с учетом регистра
+    - Restart ssh.service
+
+# проверка
+- name: Check if PermitRootLogin is defined anywhere
+  ansible.builtin.shell:
+    cmd: >-
+      grep -rlE '^\s*#*\s*PermitRootLogin'
+      {{ ssh_config_paths | join(' ') }} 2>/dev/null || true
+  register: grep_exists
+  changed_when: false
+
+# подразумевается, что include /etc/ssh/sshd_config.d всегда указана в начале основного конфига
+# иначе данная запись не будет приоритетной
+- name: Create a file with the highest priority containing `PermitRootLogin`
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-permitrootlogin.conf
+    content: "PermitRootLogin no\n"
+    owner: root
+    group: root
+    mode: "0644"
+  when: grep_exists.stdout_lines | length == 0
+  notify: # рестарт ssh только при создании/изменении файла через handlers
+    - Restart ssh.socket # в notify ссылается с учетом регистра
+    - Restart ssh.service
+
+# валидация выполняется всегда, если конфиг не валиден - задача упадёт
+- name: Validate sshd configuration
+  ansible.builtin.command:
+    cmd: sshd -t
+  changed_when: false

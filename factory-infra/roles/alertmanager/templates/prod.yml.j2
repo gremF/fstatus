@@ -1,0 +1,101 @@
+groups:
+  - name: prod
+    rules:
+      # CPU >=90% держится 5m
+      - alert: CpuHigh
+        expr: 100 - (avg by (instance, env) (rate(node_cpu_seconds_total{mode="idle",env="prod"}[5m])) * 100) > 90
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "CPU >= 90% более 5 мин."
+          description: "{% raw %}{{ $labels.instance }}: CPU загружен на {{ $value | printf \"%.1f\" }}%{% endraw %}"
+
+      # Место на диске, /, >=95%
+      - alert: SpaceDiskFull
+        expr: (1 - node_filesystem_avail_bytes{env="prod",mountpoint="/",fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{env="prod",mountpoint="/",fstype!~"tmpfs|overlay|squashfs"}) * 100 > 95
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Диск / заполнен >= 95% (свободно <= 5%)"
+          description: "{% raw %}{{ $labels.instance }} /: {{ $value | printf \"%.1f\" }}% занято{% endraw %}"
+
+      # nginx статус
+      - alert: NginxDown
+        expr: nginx_up{env="prod"} == 0 or up{job="nginx",env="prod"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Nginx не отвечает"
+          description: "{% raw %}{{ $labels.instance }}: nginx не отвечает{% endraw %}"
+
+      # node_exporter статус
+      - alert: NodeDown
+        expr: up{job="node",env="prod"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Node exporter не отвечает"
+          description: "{% raw %}{{ $labels.instance }}: node_exporter недоступен{% endraw %}"
+
+      # mysql статус
+      - alert: MysqlDown
+        expr: mysql_up{env="prod"} == 0 or up{job="mysql",env="prod"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "MySQL не отвечает"
+          description: "{% raw %}{{ $labels.instance }}: mysql не отвечает{% endraw %}"
+
+      # prometheus/VM статус
+      - alert: MonitoringDown
+        expr: up{job=~"prometheus|victoriametrics"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Prometheus или VM не отвечает"
+          description: "{% raw %}{{ $labels.job }} {{ $labels.instance }} недоступен{% endraw %}"
+
+      # nginx 5xx статус
+      - alert: NginxHigh5xx
+        expr: sum by (instance, env) (rate(nginx_log_responses_total{code=~"5..",env="prod"}[5m])) / sum by (instance, env) (rate(nginx_log_responses_total{env="prod"}[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Доля ответов 5xx от Nginx > 5%"
+          description: "{% raw %}{{ $labels.instance }}: доля 5xx {{ $value | humanizePercentage }}{% endraw %}"
+
+      # RAM статус
+      - alert: MemoryLow
+        expr: 100 * node_memory_MemAvailable_bytes{env="prod"} / node_memory_MemTotal_bytes{env="prod"} < 10
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "RAM доступно < 10%"
+          description: "{% raw %}{{ $labels.instance }}: доступно {{ $value | printf \"%.1f\" }}% RAM{% endraw %}"
+
+      # mysql статус
+      - alert: MysqlConnectionsHigh
+        expr: mysql_global_status_threads_connected{env="prod"} / mysql_global_variables_max_connections{env="prod"} > 0.8
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "MySQL: коннекты > 80% от max_connections"
+          description: "{% raw %}{{ $labels.instance }}: {{ $value | humanizePercentage }} max_connections{% endraw %}"
+
+      # срок SSL
+      - alert: SslExpiring
+        expr: ssl_expire_days{env="prod"} < 14
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "SSL истекает < 14 дн."
+          description: "{% raw %}{{ $labels.domain }}: осталось {{ $value }} дн.{% endraw %}"
+
+      # срок домена
+      - alert: DomainExpiring
+        expr: (domain_expire{env="prod"} - time())/86400 < 30
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Домен истекает < 30 дн."
+          description: "{% raw %}{{ $labels.domain }}: осталось {{ $value | printf \"%.0f\" }} дн.{% endraw %}"

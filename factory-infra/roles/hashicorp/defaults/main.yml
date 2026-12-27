@@ -1,0 +1,8 @@
+---
+vault_version: "2.2" # фиксированный тег вместо latest
+vault_container_name: hashicorp-vault
+vault_base_dir: /usr/local/bin/docker/hashicorp_vault # bind mount для контейнера
+vault_uid: 100 # пользователь vault внутри образа, согласно документации
+vault_gid: 1000
+vault_ip: 127.0.0.1
+vault_port: 8200

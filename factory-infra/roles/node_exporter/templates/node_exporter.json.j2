@@ -1,0 +1,13 @@
+
+{
+  "service": {
+    "name": "{{ node_exporter_name }}",
+    "tags": ["metrics", "hostname:{{ inventory_hostname }}"],
+    "port": {{ node_exporter_port }},
+    "check": {
+      "http": "http://127.0.0.1:{{ node_exporter_port }}/metrics",
+      "interval": "10s",
+      "timeout": "1s"
+    }
+  }
+}

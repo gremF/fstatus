@@ -1,0 +1,63 @@
+global:
+  scrape_interval: 15s # как часто собирать метрики с целевых хостов, 5-20s
+  evaluation_interval: 15s # как часто пересчитывать правила алертов
+  external_labels:
+    monitor: 'monitoring'
+
+rule_files:
+  - /etc/prometheus/alerts/*.yml # правила алертов
+
+scrape_configs:
+  # джоба без Consul, таргеты из файлов node_*.yaml, все файлы группы в эту джобу
+  - job_name: 'node'
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/file_sd/node_*.yaml # путь внутри контейнера
+        refresh_interval: 30s # перечитывать файлы
+    relabel_configs:
+      - source_labels: [__address__] # ip:port
+        target_label: instance # instance = ip без порта
+        regex: "(.*?):\\d*?" # парсим только ip
+        replacement: "${1}" # подставляем значения
+
+  # аналогично nginx_exporter: своя группа файлов nginx_*.yaml
+  - job_name: 'nginx'
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/file_sd/nginx_*.yaml # путь внутри контейнера
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__address__] # ip:port
+        target_label: instance # instance = ip без порта
+        regex: "(.*?):\\d*?" # парсим только ip
+        replacement: "${1}" # подставляем значения
+
+  # mysql_exporter: своя группа файлов mysql_*.yaml
+  - job_name: 'mysql'
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/file_sd/mysql_*.yaml # путь внутри контейнера
+        refresh_interval: 30s # перечитывать файлы
+    relabel_configs:
+      - source_labels: [__address__] # ip:port
+        target_label: instance # instance = ip без порта
+        regex: "(.*?):\\d*?" # парсим только ip
+        replacement: "${1}" # подставляем значения
+
+  - job_name: 'prometheus' # собственные метрики Prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: 'victoriametrics' # собственные метрики VictoriaMetrics
+    static_configs:
+      - targets: ['victoriametrics:8428'] # имя контейнера в сети monitoring
+
+# alertmanager
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+
+# запись всех метрик в VM
+remote_write:
+  - url: 'http://victoriametrics:8428/api/v1/write' # API VM

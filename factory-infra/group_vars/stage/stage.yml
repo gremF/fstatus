@@ -1,0 +1,14 @@
+---
+# таймзона по умолчанию для ноды
+timezone_region: "Europe"
+timezone_city: "Moscow"
+# размер создаваемого файла подкачки на ноде
+swap_size: 1G
+# путь к создаваемому файлу подкачки на ноде
+swapfile_path: "/swap.img"
+# устанавливаемые пакеты на ножу
+packages: [ca-certificates, gnupg, python3]
+# фикс. версия устанавливаемого docker compose на ноду (см. https://github.com/docker/compose/releases)
+docker_compose_version: "v5.8.1"
+# путь к секретам в HasiCorp Vault
+vault_secret_path: "kv/fstatus/traefik/htpasswd/stage"

@@ -1,0 +1,197 @@
+# ==============================================================================
+# Перед запуском ОБЯЗАТЕЛЬНО в GitLab - Settings - CI/CD создать два раннера:
+# tags:
+# - docker-shell-runner (shell executor)
+# - docker-dind-runner (docker executor)
+#
+# получаем токены (glrt-...) и экспортируем их на control ноде:
+# read -rs RUNNER_TOKEN_DOCKER; echo ""; export RUNNER_TOKEN_DOCKER
+# read -rs RUNNER_TOKEN_SHELL; echo ""; export RUNNER_TOKEN_SHELL
+#
+# список раннеров в defaults переменной gitlab_runners (имена раннеров, executor, имена переменных с токенами)
+# ==============================================================================
+
+# проверяем есть ли старый runner-сервис
+- name: Check old gitlab-runner systemd service
+  ansible.builtin.find:
+    paths:
+      - /etc/systemd/system
+      - /lib/systemd/system
+      - /usr/lib/systemd/system
+    patterns: gitlab-runner.service
+    file_type: file
+  register: old_runner # обьявляем переменную с результатами поиска
+
+# удаляем старые раннеры в GitLab
+- name: Unregister old runners from GitLab
+  ansible.builtin.command: /usr/local/bin/gitlab-runner unregister --all-runners
+  when: old_runner.matched > 0 # количество найденных файлов, условие, если старый сервис найден
+  failed_when: false
+  no_log: true # без отображения лога
+
+# останавливаем и удаляем из автозагрузки старый runner-сервис, если есть
+- name: Stop and disable old gitlab-runner systemd service
+  ansible.builtin.systemd:
+    name: gitlab-runner
+    state: stopped
+    enabled: false
+  when: old_runner.matched > 0 # условие, если старый сервис найден
+
+# удаляем старый runner-сервис
+- name: Uninstall old gitlab-runner systemd service
+  ansible.builtin.command: /usr/local/bin/gitlab-runner uninstall
+  when: old_runner.matched > 0 # условие, удаляем только если старый сервис найден
+  failed_when: false # продолжаем плей, если бинарник не найден
+
+# удаляем бинариники раннера и конфиги церез цикл
+- name: Remove old binary and config
+  ansible.builtin.file:
+    path: "{{ item }}" # обьявляем переменную для результата цикла
+    state: absent # удаляем
+  loop:
+    - /usr/local/bin/gitlab-runner # бинарник
+    - /etc/gitlab-runner # конфиги
+
+# после очистки от старого ранера создаем пользователя для нового раннера
+- name: Create gitlab-runner user
+  ansible.builtin.user:
+    name: "{{ gitlab_runner_username }}"
+    comment: GitLab Runner
+    home: "/home/{{ gitlab_runner_username }}" # default переменная
+    shell: /bin/bash
+    create_home: true
+    # groups: docker # пользователь заноситься в группу docker при установке
+    # append: true
+  # register: gitlab_runner_user # обьявляем переменную с результатами, UID и GID для Deploy docker-compose.yml и Register gitlab-runners
+
+# запрашиваем GID docker.sock для group_add в Deploy docker-compose.yml
+- name: Get docker.sock gid
+  ansible.builtin.stat:
+    path: /var/run/docker.sock
+  register: docker_sock # обьявляем переменную с результатами
+  failed_when: not docker_sock.stat.exists # если вдруг сокета нет - плей останавливается
+
+# создаем директории для раннеров и его конфигов (/home/gitlab-runner и /etc/gitlab-runner)
+- name: Create gitlab-runner directories
+  ansible.builtin.file:
+    path: "{{ item }}" # обьявляем переменную для результата цикла
+    state: directory
+    owner: "{{ gitlab_runner_username }}" # default переменная
+    group: "{{ gitlab_runner_groupname }}" # default переменная
+    mode: "0750"
+  loop:
+    - "{{ gitlab_runner_base_dir }}/docker-shell-runner"
+    - "{{ gitlab_runner_base_dir }}/docker-dind-runner"
+    - "{{ gitlab_runner_base_dir }}/builds"
+
+# ==============================================================================
+# в базовом образе gitlab-runner = uid 100: удаляем его и создаем заново под uid/gid пользователя gitlab-runner с расширенным тегом -local
+# иначе при деплое получаем ошибку "No user exists for uid 1001"
+# apk add curl jq zip - утилиты для report-джобы , т.к. в alpine их нет
+# ==============================================================================
+- name: Build local image with gitlab_runner uid
+  ansible.builtin.shell: |
+    uid=$(id -u {{ gitlab_runner_username }})
+    gid=$(id -g {{ gitlab_runner_username }})
+    docker image inspect {{ gitlab_runner_image }}-local >/dev/null 2>&1 && exit 0
+    docker build --pull -t {{ gitlab_runner_image }}-local - <<EOF
+    FROM {{ gitlab_runner_image }}
+    RUN apk add --no-cache curl jq zip && deluser {{ gitlab_runner_username }} && addgroup -g $gid {{ gitlab_runner_groupname }} && adduser -D -u $uid -G {{ gitlab_runner_groupname }} -h /home/{{ gitlab_runner_username }} {{ gitlab_runner_username }}
+    EOF
+  register: local_image # обьявляем переменную с результатом сборки для корректного статуса в ansible
+  changed_when: local_image.stdout != '' or local_image.stderr != '' # образ уже был - статус ок, прошла сборка - статус changed
+
+# ==============================================================================
+# регистрация gitlab раннеров на отдельную ноду (docker-shell-runner и docker-dind-runner)
+# если имя раннера уже есть в config.toml - регистрация пропускается
+# --url: default переменная роли
+# --token: !временная переменная из окружения на control ноде (export RUNNER_TOKEN_DOCKER и RUNNER_TOKEN_SHELL)
+# --docker-image: default переменная роли
+
+# проверяем зарегистрированы ли уже раннеры
+- name: Check gitlab-runners are already registered
+  ansible.builtin.shell: 'grep -q ''name = "{{ item.name }}"'' {{ gitlab_runner_base_dir }}/{{ item.name }}/config.toml 2>/dev/null'
+  loop: "{{ gitlab_runners }}" # цикл по списку раннеров из defaults переменной
+  register: runner_check # переменная для регистрации результата цикла
+  changed_when: false # сама проверка ничего не меняет - статус ок
+  failed_when: false # если файла нет или имя не найдено - переходим к регистрации
+
+# регистрируем раннеры (только тот, у кого код возврата rc != 0)
+# lookup - функция ansible для получения данных из внешних источников
+# {{ item.item }} принимается 2 значения в переменную, т.к. цикл на 2 параметра
+# --token: берем нужный токен по имени переменной
+# --name: имя раннера из цикла
+# --executor: executor из цикла
+# --user: config.toml создается под пользователем gitlab-runner, а не root
+- name: Register gitlab-runners (docker-shell-runner and docker-dind-runner)
+  ansible.builtin.command: >
+    docker run --rm
+    --user "{{ gitlab_runner_username }}"
+    -v "{{ gitlab_runner_base_dir }}/{{ item.item.name }}:/etc/gitlab-runner"
+    {{ gitlab_runner_image }}-local register --non-interactive
+    --config /etc/gitlab-runner/config.toml
+    --url "{{ runner_url }}"
+    --token "{{ lookup('env', item.item.token) }}"
+    --name "{{ item.item.name }}"
+    --executor "{{ item.item.executor }}"
+    {% if item.item.executor == 'docker' %}
+    --docker-image "{{ runner_image }}"
+    {% endif %}
+  loop: "{{ runner_check.results }}" # цикл с результатами, поступившими в переменную из Check gitlab-runners
+  when: item.rc != 0 # условие для цикла, выполнится если grep ничего не нашел, код возврат != 0
+  no_log: true # для того чтобы токен не отображался в stdout и логах
+
+# ==============================================================================
+# закидываем docker-compose.yml в каждый раннер
+# прописываем compose условия, ограничения, пути, волиумы, вкл. директорию /builds
+# для shell executor не прокидываем docker.sock
+# к shell раннеру прокидываем в volumes SSH config чтобы он имел доступ к нодам
+# update: image: {{ gitlab_runner_image }}-local - локальная сборка с uid/gid из Build gitlab-runner image with gitlab-runner uid
+# ==============================================================================
+
+- name: Deploy docker-compose.yml
+  ansible.builtin.copy:
+    dest: "{{ gitlab_runner_base_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      services:
+        docker-shell-runner:
+          image: {{ gitlab_runner_image }}-local
+          container_name: docker-shell-runner
+          restart: always
+          command: ["run", "--config", "/etc/gitlab-runner/config.toml"]
+          user: "{{ gitlab_runner_username }}"
+          mem_limit: 1g
+          environment:
+            HOME: /home/{{ gitlab_runner_username }}
+          security_opt: ["no-new-privileges:true"]
+          volumes:
+            - "{{ gitlab_runner_base_dir }}/docker-shell-runner:/etc/gitlab-runner"
+            - "{{ gitlab_runner_base_dir }}/docker-shell-runner:/home/{{ gitlab_runner_username }}"
+            - "{{ gitlab_runner_base_dir }}/builds:/builds"
+            - /home/{{ gitlab_runner_username }}/.ssh:/home/{{ gitlab_runner_username }}/.ssh:ro
+
+        docker-dind-runner:
+          image: {{ gitlab_runner_image }}-local
+          container_name: docker-dind-runner
+          restart: always
+          command: ["run", "--config", "/etc/gitlab-runner/config.toml"]
+          user: "{{ gitlab_runner_username }}"
+          mem_limit: 1g
+          environment:
+            HOME: /home/{{ gitlab_runner_username }}
+          group_add:
+            - "{{ docker_sock.stat.gid }}"
+          security_opt: ["no-new-privileges:true"]
+          volumes:
+            - "{{ gitlab_runner_base_dir }}/docker-dind-runner:/etc/gitlab-runner"
+            - "{{ gitlab_runner_base_dir }}/docker-dind-runner:/home/{{ gitlab_runner_username }}"
+            - /var/run/docker.sock:/var/run/docker.sock
+
+# запуск контейнеров с раннерами
+- name: Start gitlab-runner containers
+  community.docker.docker_compose_v2:
+    project_src: "{{ gitlab_runner_base_dir }}"
+    state: present # запустить

@@ -1,0 +1,10 @@
+---
+- name: Add user to sudoers
+  ansible.builtin.copy:
+    content: "{{ sudo_rule }}\n"
+    dest: "{{ sudoers_file }}"
+    owner: root
+    group: root
+    mode: "0440"
+    # !Важно! %s — подставляется путь к временному файлу с содержимым для проверки чтобы не было опечаток в sudoers
+    validate: "visudo -cf %s"

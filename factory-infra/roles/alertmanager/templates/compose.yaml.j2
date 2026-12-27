@@ -1,0 +1,39 @@
+services:
+  alertmanager:
+    image: "prom/alertmanager:{{ alertmanager_version }}" # фикс. тег
+    container_name: {{ alertmanager_container_name }} # имя контейнера
+    hostname: {{ alertmanager_container_name }}
+    user: "{{ alertmanager_uid }}:{{ alertmanager_gid }}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges=true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    volumes:
+      - "{{ alertmanager_dir }}/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"
+      - "{{ alertmanager_dir }}/data:/alertmanager:rw" # sudo chown -R 65534:65534 /xxx/data
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml # конфиг
+      - --storage.path=/alertmanager
+      - --web.listen-address=:{{ alertmanager_port }}
+      - --web.route-prefix=/ # WEB морда
+    ports:
+      - "127.0.0.1:{{ alertmanager_port }}:9093" # локально или WEB-морду через Traefik
+    networks:
+      - {{ alertmanager_network }}
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+          pids: 256
+        reservations:
+          memory: 128m
+          cpus: "0.5"
+
+networks:
+  {{ alertmanager_network }}:
+    external: true # сеть уже создана compose'ом prometheus

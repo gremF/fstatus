@@ -1,0 +1,17 @@
+storage "file" {
+  path = "/vault/file" # bind mount на хосте, постоянное хранилище
+}
+
+listener "tcp" {
+  address = "0.0.0.0:8200" # внутри контейнера слушаем все, а наружу закрыто пробросом 127.0.0.1
+  tls_disable = "true" # TLS off, доступ только локально через CLI
+}
+
+ui = false # UI выключен, управляем через CLI
+
+api_addr = "http://127.0.0.1:8200" # localhost для CLI
+
+# образ non-root без capabilities, пользователь vault (100:1000)
+# https://developer.hashicorp.com/vault/docs/configuration#disable_mlock
+# https://developer.hashicorp.com/vault/docs/updates/important-changes#ipc_lock-requirement-removed
+disable_mlock = true # прараметр по рекомендации их доков

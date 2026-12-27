@@ -1,0 +1,23 @@
+# Dynamic configuration
+# Middlewares
+# https://doc.traefik.io/traefik/middlewares/http/headers/#adding-headers-to-the-request-and-the-response
+http:
+  middlewares:
+    default-headers:
+      headers:
+        # базовая защита
+        browserXssFilter: true
+        contentTypeNosniff: true
+        customFrameOptionsValue: "SAMEORIGIN" # разрешаем iframe для встраивания дашбордов
+
+        # HSTS (защита от downgradе до HTTP)
+        forceSTSHeader: true
+        stsIncludeSubdomains: true
+        stsSeconds: 31536000
+
+        # упрощенный CSP (Content Security Policy)
+        contentSecurityPolicy: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' wss: ws: https:; frame-ancestors 'self'; upgrade-insecure-requests;"
+
+        # передача протокола бэкендам
+        customRequestHeaders:
+          X-Forwarded-Proto: "https"

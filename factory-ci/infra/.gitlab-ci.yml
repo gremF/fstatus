@@ -1,0 +1,109 @@
+# ==============================================================================
+# https://docs.gitlab.com/ci/jobs/ssh_keys/
+# чтобы раннер подключался к GitLab:
+# cоздать переменную в GitLab: проект (infra) - Settings - CI/CD - Variables - Add variable
+# Type: File, Key: SSH_PRIVATE_KEY, Value: приватный ключ от GitLab (visible, protected)
+# и он же должен уже лежать на runner-ноде у пользвателя gitlab-runner
+#
+# Public-ключ от GitLab также должен лежать на целевых нодах (stage/prod)
+#
+# и обязательно действующие раннеры в GitLab (проект (infra) - Settings - CI/CD - Runners) привязываем к этому проекту
+# (кнопка Assigned project runners) или создаем новые для проекта
+#
+# если в плейбуках есть зашифрованные данные через ansible vault
+# добавить в GitLab: проект (infra) - Settings - CI/CD - Variables - Add variable
+# Type: Variable, Key: ANSIBLE_VAULT_PASSWORD, Value: пароль от vault (masked, protected)
+#
+# и проверить что в inventory/*.ini или в общем inventory.ini указаны IP нод, а не alias от SSH config как в данному случае,
+# иначе придется закидывать и весь SSH config или парсить его
+#
+# создаем файл с проверенными ключами gitlab.com + всех нод из inventory НА CONTROL НОДЕ
+# (ssh-keyscan -H gitlab.com; grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' ~/projects/ansible/infra/inventory/inventory.ini | sort -u | xargs -r ssh-keyscan -H) > known_hosts && chmod 600 known_hosts
+# и создаем с ним file-переменную в GitLab UI: Project - Settings - CI/CD - Variables - Add variable:
+# Type: File, Key: SSH_KNOWN_HOSTS, Value: содержимое known_hosts (visible, protected)
+#
+# чтобы не использовать global-переменные копируем ansible.cfg в ~/.ansible.cfg (в before_script), оттуда ansible подхватит конфиг
+# !!! ansible.cfg НЕ ДОЛЖЕН содержать чувствительных данных
+#
+# ==============================================================================
+# основной пайплайн проекта infra
+# подключается к ~/projects/ansible/infra/ через include
+# джобы: stage, production и runner. ВЫбор зависит от ENVIRONMENT, выбранного в форме Inputs при ручном запуске пайплайна.
+# ==============================================================================
+
+stages:
+  - setup
+
+# общая настройка для всех джоб
+# https://docs.gitlab.com/ci/jobs/ssh_keys/
+default:
+  before_script:
+    # устанавливаем openssh и git, образ cytopia/ansible на базе Alpine (менеджер apk)
+    - apk add --no-cache openssh openssh-client git
+    # копируем ansible.cfg в ~/.ansible.cfg дабы непрокидывать переменные в GitLab (внимание! к чувст. данным в ansible.cfg)
+    # export ANSIBLE_CONFIG,  чтобы ansible не смотрел /builds/, чисто убрать warning в pipeline
+    - cp ansible.cfg ~/.ansible.cfg && chmod 644 ~/.ansible.cfg && export ANSIBLE_CONFIG="$HOME/.ansible.cfg"
+    # запускаем ssh-agent внутри контейнера джобы
+    - eval $(ssh-agent -s)
+    # добавляем приватный ключ из переменной SSH_PRIVATE_KEY в ssh-agent
+    - chmod 400 "$SSH_PRIVATE_KEY"
+    - ssh-add "$SSH_PRIVATE_KEY"
+    # создаём ~/.ssh с правами
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    # update: known_hosts берем из file-переменной GitLab SSH_KNOWN_HOSTS, которую предварительно собрали
+    - cp "$SSH_KNOWN_HOSTS" ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+    # update: парсим IP нод в known_hosts из inventory, т.к. shell-раннер теперь в контейнере
+    - grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' inventory/inventory.ini | sort -u | xargs -r ssh-keyscan >> ~/.ssh/known_hosts 2>/dev/null || true
+    # если есть переменная ANSIBLE_VAULT_PASSWORD - создаём файл с паролем для расшифровки vault
+    - if [ -n "$ANSIBLE_VAULT_PASSWORD" ]; then echo "$ANSIBLE_VAULT_PASSWORD" > /tmp/.vault.secrets && chmod 600 /tmp/.vault.secrets && export ANSIBLE_VAULT_PASSWORD_FILE=/tmp/.vault.secrets; fi
+
+# запустится, только если в форме Inputs выбрано environment = "STAGE"
+stage:
+  stage: setup
+  image: cytopia/ansible:latest # пока latest, позже 2.20-tools по тегу + встроенные коллекции и т.п.
+  tags:
+    # - runner-docker-build # тег docker-раннера в GitLab
+    - docker-dind-runner # update: новый тег docker-раннера в контейнере
+  script:
+    # клонируем роли из внешнего репо в roles/ (обязательно до плейбука)
+    - ansible-playbook init.yml
+    # выполнение плейбука на stage через extra_vars TARGET=stage
+    # --extra-vars "TARGET=stage": передаёт переменную TARGET в единый плейбук servers.yml
+
+    # ${GROUPS:+--limit "$GROUPS"}: если поле groups заполнено - добавляет флаг ansible --limit,
+    # это фильтр, выполнять на указанной группе из inventory, если не указано - все группы
+
+    # ${TAGS:+--tags "$TAGS"}: если поле tags заполнено - добавляет флаг ansible --tags,
+    # это фильтр, выполнять только задачи плейбука, помеченные этим тегом, если не указано - все задачи
+
+    - 'ansible-playbook -i inventory/inventory.ini servers.yml --extra-vars "TARGET=stage" ${GROUPS:+--limit "$GROUPS"} ${TAGS:+--tags "$TAGS"}'
+  rules:
+    - if: '$ENVIRONMENT == "STAGE"' # джоба выполняется только когда выбран STAGE
+
+# запустится, только если в форме Inputs выбрано environment = "PRODUCTION"
+production:
+  stage: setup
+  image: cytopia/ansible:latest # пока latest, позже 2.20-tools по тегу + встроенные коллекции и тп.
+  tags:
+    # - runner-docker-build # тег docker-раннера в GitLab
+    - docker-dind-runner # update: новый тег docker-раннера в контейнере
+  script:
+    # клонируем роли из внешнего репо в roles/ (обязательно до плейбука)
+    - ansible-playbook init.yml
+    # выполнение плейбука на prod через extra_vars TARGET=prod
+    - 'ansible-playbook -i inventory/inventory.ini servers.yml --extra-vars "TARGET=prod" ${GROUPS:+--limit "$GROUPS"} ${TAGS:+--tags "$TAGS"}'
+  rules:
+    - if: '$ENVIRONMENT == "PRODUCTION"' # джоба выполняется только когда выбран PRODUCTION
+
+# запустится, только если в форме Inputs выбрано environment = "RUNNER"
+runner:
+  stage: setup
+  image: cytopia/ansible:latest # пока latest, позже 2.20-tools по тегу + встроенные коллекции и тп.
+  tags:
+    # - runner-docker-build # тег docker-раннера в GitLab
+    - docker-dind-runner # update: новый тег docker-раннера в контейнере
+  script:
+    # выполнение плейбука на runner через extra_vars TARGET=runner
+    - 'ansible-playbook -i inventory/inventory.ini servers.yml --extra-vars "TARGET=runner" ${GROUPS:+--limit "$GROUPS"} ${TAGS:+--tags "$TAGS"}'
+  rules:
+    - if: '$ENVIRONMENT == "RUNNER"' # джоба выполняется только когда выбран RUNNER

@@ -1,0 +1,5 @@
+---
+timezone_region: "Europe"
+timezone_city: "Moscow"
+swapfile_path: "/swap.img"
+swap_size: 1G

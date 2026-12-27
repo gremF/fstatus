@@ -1,0 +1,55 @@
+---
+# станд. путь к конфигу nginx
+nginx_conf_path: /etc/nginx/nginx.conf
+# переменная для default-симлинка (для связки с условием when в роли)
+nginx_default_sites_enabled: false
+
+# переменные для handlers шаблона
+# !переорпеделить в group_vars, если ноды с разными ОС
+nginx_user: www-data # пользователь, от которого работает nginx (Debian - www-data, RedHat - nginx)
+nginx_group: www-data # группа nginx для чтения файла htpasswd (Debian - www-data, RedHat - nginx)
+nginx_worker_processes: auto # по числу ядер CPU
+nginx_worker_connections: 1024 # базовое значение (переопределено в group_vars)
+
+# доп. переменные для handlers шаблона
+nginx_listen_port: 80 # порт прослушивания
+nginx_server_name: localhost # имя сервера
+nginx_root_dir: /usr/share/nginx/html # корневая директория для данных
+nginx_keepalive_timeout: 65 # таймаут соединения
+
+# URL приложения: http://ip/{{ nginx_location }}/
+# переопределяется в group_vars/xx/xx.yml
+nginx_location: "lftest"
+
+# URL Vault, проксирование через nginx: http://ip/{{ nginx_vault_location }}/
+nginx_vault_location: "vault"
+
+# файл с хэшами паролей для auth, читает nginx через auth_basic_user_file
+nginx_htpasswd_path: "/etc/nginx/.htpasswd"
+
+# данные авторизации: список словарей, перебирается циклом в роли
+# update: вместо паролей использованы переменные для ansible vault
+# пароли же в шифрованном виде указаны отдельно по группам в group_vars/xx/vault.yml
+#
+# данный список оставлен для примера и для отката - использования чисто htpasswd, более не используется через loop в роли
+# теперь источником является HashiCorp Vault
+nginx_auth_credentials:
+  - name: "linuxfactory"
+    password: "{{ linuxfactory_password }}"
+  - name: "gf"
+    password: "{{ gf_password }}"
+
+# данные авторизации пользователей приходят из Vault (сами секреты заводится через Vault UI)
+# указываем путь до секретов в Vault, в данном случае для нашего сервиса nginx
+#
+# переопределена по группам в group_vars/xx/xxxx.yml
+vault_secret_path: "kv/lf-test/nginx/htpasswd/prod"
+
+# переменная для Initial root token. !!! указана в group_vars и ОБЯЗАТЕЛЬНО ЗАШИФРОВАНА через ansible-vault
+vault_root_token: ""
+
+# переменная для ufw
+# таска запуститься только тогда, когда данная переменная определена (раскомментирована)
+# ufw_allow_ports_additional:
+#   - "8080"
+#   - "8081"

@@ -1,0 +1,41 @@
+# ==============================================================================
+# .gitlab-ci.yml для проекта infra
+# пайплайн ТОЛЬКО ручной: GitLab UI - Pipelines - Run pipeline
+# ветка выбирается в dropdown "Run for branch name or tag"
+# основной пайплайн лежит в общем репо ci-pipelines и подключается через include ниже
+# ==============================================================================
+
+# spec:inputs = форма ручного запуска (секция Inputs в UI), должна быть в начале пайплайна
+spec:
+  inputs:
+    environment: # окружение для работы плейбука, выбирается из dropdown
+      default: "N/A" # защита от случайного запуска: N/A = ни одна джоба не запустится
+      options:
+        - "N/A" # ничего не выбрано - пайплайн пустой
+        - "STAGE" # работа плейбука на stage (inventory/stage.ini + stage.yml или iventory.ini + servers.yml -e "TARGET=stage")
+        - "PRODUCTION" # работа плейбука на prod (inventory/production.ini + production.yml или iventory.ini + servers.yml -e "TARGET=prod")
+        - "RUNNER" # работа плейбука на runner (inventory/runner.ini + какая то роль.yml или iventory.ini + servers.yml -e "TARGET=runner")
+      description: "Выберите ноду для работы плейбука (N/A = запуск запрещен)"
+
+    groups: # фильтр по группе: имя группы из inventory (ansible --limit)
+      default: "" # пусто, ansible будет работать по всем группам inventory
+      description: "Группа из inventory (тег ansible --limit). Не выбран = все группы."
+
+    tags: # фильтр по задачам: выполнять только задачи плейбука с этим тегом (ansible --tags)
+      default: "" # пусто, ansible будут выполнять все задачи
+      description: "Теги ansible для задач плейбука (--tags). Не выбран = все задачи."
+
+
+# разделитель YAML: выше форма (spec), ниже тело конфига
+---
+# подключаем общее репо ci-pipelines с основным пайплайном для этого проекта
+include:
+  - project: "gremf/ci-pipelines" # пользователь/репо в котром храниться общий пайплайн, кторый управляет проектом
+    file: "/infra/.gitlab-ci.yml" # файл основного пайплайна проекта infra в ci-pipelines
+
+# глобальные переменные: выбор из формы Inputs превращаем в обычные переменные CI,
+# чтобы их увидел подключенный через include пайплайн из ci-pipelines
+variables:
+  ENVIRONMENT: "$[[ inputs.environment ]]" # STAGE / PRODUCTION / N/A
+  GROUPS: "$[[ inputs.groups ]]" # группы/ноды (фильтр --limit)
+  TAGS: "$[[ inputs.tags ]]" # теги задач (фильтр --tags)

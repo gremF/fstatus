@@ -1,0 +1,115 @@
+---
+# установка пользователя и бинарника
+- name: Install nginx_exporter
+  become: true
+  block:
+    # создаем пользователя, если его нет
+    - name: Create nginx_exporter user
+      ansible.builtin.user:
+        name: "{{ nginx_exporter_user }}" # default переменная
+        create_home: false # без $HOME
+        shell: /usr/sbin/nologin # и без shell'a
+        system: true
+
+    # проверяем установленную версию, ставим/обновляем только если бинарника нет или другой версии
+    - name: Check nginx_exporter version
+      ansible.builtin.command: "{{ nginx_exporter_bin }} --version" # default переменная
+      register: check_bin
+      changed_when: false # сама проверка ничего не меняет, ansible status ok
+      failed_when: false # если бинарника нет - продолжаем плей
+
+    # качаем бинарник в tmp, распаковываем и закидываем в PATH, после директорию очищаем
+    # оказывается версия у экспортера выводится в stderr
+    - name: Download and install nginx_exporter
+      when: check_bin.rc != 0 or nginx_exporter_version not in (check_bin.stdout | default('')) ~ (check_bin.stderr | default(''))
+      block:
+        - name: Create tmp directory for nginx_exporter
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: nginx_exporter
+          register: bin_tmp
+
+        - name: Download nginx_exporter tar.gz
+          ansible.builtin.get_url:
+            url: "{{ nginx_exporter_bin_url }}" # default переменная
+            dest: "{{ bin_tmp.path }}/nginx_exporter.tar.gz"
+            mode: "0644"
+
+        - name: Unpack nginx_exporter tar.gz
+          ansible.builtin.unarchive:
+            src: "{{ bin_tmp.path }}/nginx_exporter.tar.gz"
+            dest: "{{ bin_tmp.path }}"
+            remote_src: true # сообщаем просто распаковать, архив ранее скачан
+
+        - name: Install nginx_exporter bin to PATH
+          ansible.builtin.copy:
+            src: "{{ bin_tmp.path }}/nginx-prometheus-exporter" # имя бинарника внутри архива
+            dest: "{{ nginx_exporter_bin }}" # default переменная
+            remote_src: true
+            mode: "0755" # делаем бинарник исполняемым
+          notify:
+            - Restart nginx_exporter # рестарт только при обновлении бинарника, с учетом регистра в handlers
+
+        # чистим tmp
+        - name: Clean tmp directory
+          ansible.builtin.file:
+            path: "{{ bin_tmp.path }}"
+            state: absent
+          when: bin_tmp.path is defined
+
+# конфиги и systemd сервис
+# директория /etc/consul.d уже создана ролью consul_agent
+- name: Configure nginx_exporter
+  become: true
+  block:
+    - name: Deploy nginx_exporter systemd unit
+      ansible.builtin.template:
+        src: nginx_exporter.service.j2
+        dest: /etc/systemd/system/nginx_exporter.service
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      notify:
+        - Restart nginx_exporter # рестарт при изменении юнита
+
+    # старт и автозагрузка systemd сервиса
+    - name: Ensure nginx_exporter is enabled and running
+      ansible.builtin.systemd:
+        name: nginx_exporter
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    # consul-агент должен быть установлен ДО nginx exporter'a: роль consul_agent выполняется перед ролью nginx_exporter
+    # закидываем конфиг
+    - name: Deploy nginx_exporter config
+      ansible.builtin.template:
+        src: nginx_exporter.json.j2
+        dest: "{{ nginx_exporter_config_dir }}/nginx_exporter.json"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true # бекап конфига в случае изменений
+      notify:
+        - Reload consul agent # мягкий reload конфигов, не рестарт, с учетом регистра в handlers
+
+
+# проверка exporter'a
+# stub_status должен быть указан в шаблоне nginx.conf.j2 (роль nginx)
+# https://docs.ansible.com/ansible/latest/collections/ansible/builtin/uri_module.html
+# https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_loops.html#retrying-a-task-until-a-condition-is-met
+- name: Check nginx_exporter
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ nginx_exporter_port }}/metrics" # endpoint exporter'a
+    status_code: 200 # если не 200 - плей прерывается
+  register: check_exporter
+  retries: 3 # кол-во попыток
+  delay: 2 # задержка между попытками
+  until: check_exporter.status == 200 # условие для успеха
+  changed_when: false
+
+# сообщаем о проверке, если плей не прервался
+- name: Message check result
+  ansible.builtin.debug:
+    msg: "Nginx-exporter работает"

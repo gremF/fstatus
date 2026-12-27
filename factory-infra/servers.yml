@@ -1,0 +1,19 @@
+---
+# основной плейбук с набором ролей
+- name: Configure selected server by variable
+  hosts: "{{ TARGET }}" # нода определяется через переменную, см. общий inventory.ini
+  become: true
+  gather_facts: true
+  roles: # выбора задачи можно определить при запуске через --tags, но лучше юзать только при debug'e
+    # базовая подготовка всех нодах
+    - { role: "common", tags: "base" }
+    - { role: "install_docker", tags: "docker" }
+    # устанавливаем Vault только на observability ноду
+    - { role: "hashicorp", tags: "vault", when: "inventory_hostname in groups['observability']" }
+    # устанавливаем Traefik только на observability ноду
+    - { role: "traefik", tags: "ingress", when: "inventory_hostname in groups['observability']" }
+    # - { role: "consul_agent", tags: "monitoring" }
+    # - { role: "node_exporter", tags: "monitoring" }
+    # - { role: "mariadb", tags: "app" }
+    # - { role: "mysql_exporter", tags: "monitoring" }
+    # - { role: "alertmanager", tags: "monitoring" }

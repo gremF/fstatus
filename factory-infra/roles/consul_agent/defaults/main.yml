@@ -1,0 +1,24 @@
+---
+# default переменные для consul-agent ноды
+# обязательно указываем имя master ноды из inventory
+# при переносе master'a на другую ноду менется consul_master_node или ansible_host в inventory
+# consul_master_node задается в inventory.ini, при переносе мастера на новую ноду роль не трогаем
+# consul_master_node: runner-node # имя master ноды из inventory, при переносе меняем только его (!переопределено в inventory.ini)
+consul_master_ip: "{{ hostvars[consul_master_node]['ansible_host'] }}" # IP master ноды подтягивается из inventory
+
+consul_agent_version: "2.1.1" # фиксированная версия вместо latest, единая с мастером
+# сбор ansible.facts для определния архитектур ноды для скачивания корректного бинарника
+consul_agent_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'arm'}.get(ansible_facts['architecture'], 'amd64') }}"
+# соотсветсвенно путь до бинарника с учетом полученных данных
+consul_agent_bin_url: "https://releases.hashicorp.com/consul/{{ consul_agent_version }}/consul_{{ consul_agent_version }}_linux_{{ consul_agent_arch }}.zip"
+consul_agent_bin: /usr/local/bin/consul # путь бинарника в PATH
+consul_datacenter: dc1 # то же, что у сервера
+consul_agent_name: "{{ inventory_hostname }}" # имя агента, подтягивается из inventory
+consul_agent_data_dir: /opt/consul
+consul_agent_config_dir: /etc/consul.d
+consul_agent_client_addr: "0.0.0.0" # слушаем все
+consul_agent_bind_addr: "0.0.0.0"
+consul_agent_ip: "{{ ansible_facts['default_ipv4']['address'] }}" # IP этой ноды, подтягивается из ansible.facts
+consul_agent_join: ["{{ consul_master_ip }}"]
+consul_agent_user: root
+consul_agent_group: root

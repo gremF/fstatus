@@ -1,0 +1,15 @@
+---
+# default переменные для node exporter'a на agent ноде
+# https://github.com/prometheus/node_exporter/releases/
+node_exporter_version: "1.13.1" # фиксированная версия вместо latest
+# сбор ansible.facts для определния архитектур ноды для скачивания корректного бинарника
+node_exporter_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'armv7'}.get(ansible_facts['architecture'], 'amd64') }}"
+# соответсвенно путь до бинарника с учетом полученных данных
+node_exporter_bin_url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-{{ node_exporter_arch }}.tar.gz"
+node_exporter_bin: /usr/local/bin/node_exporter # путь бинарника в PATH
+node_exporter_user: node_exporter # пользователь node_exporter
+node_exporter_group: node_exporter
+node_exporter_port: 9100 # порт для сбора метрик
+node_exporter_config_dir: /etc/consul.d
+node_exporter_name: node_exporter # имя сервиса, должно совпадать с services: в prometheus.yml
+textfile_directory: /tmp # директория для custom метрик через custom скрипты

@@ -1,0 +1,65 @@
+---
+# создаем директорию для контейнера
+- name: Create hashicorp vault base directory
+  ansible.builtin.file:
+    path: "{{ vault_base_dir }}" # указываем путь, default переменная
+    state: directory # тип
+    owner: root # права
+    group: root
+    mode: "0755"
+
+# создаем директорию file с владелецем vault из контейнера, иначе не будет доступа
+- name: Create hashicorp vault storage directory
+  ansible.builtin.file:
+    path: "{{ vault_base_dir }}/file"
+    state: directory
+    owner: "{{ vault_uid }}"
+    group: "{{ vault_gid }}"
+    mode: "0750"
+
+# создаем на ноде docker-compose.yml с backup'ом при изменениях + триггер при пересоздании контейнера через notify
+- name: Deploy hashicorp vault docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ vault_base_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true # бекап docker-compose.yml в случае изменений с рестартом контейнера через notify
+  notify:
+    - Restart hashicorp vault container # учитываем регистр
+
+# создаем на ноде config.hcl с backup'ом при изменениях + триггер при пересоздании контейнера через notify
+- name: Deploy hashicorp vault config.hcl
+  ansible.builtin.template:
+    src: config.hcl.j2
+    dest: "{{ vault_base_dir }}/config.hcl"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true # бекап config.hcl в случае изменений с рестартом контейнера через notify
+  notify:
+    - Restart hashicorp vault container # учитываем регистр
+
+# проверка, что контейнер запущен, т.к handler пересоздаёт только при изменении конфигов
+- name: Ensure hashicorp vault container is running
+  community.docker.docker_compose_v2:
+    project_src: "{{ vault_base_dir }}" # параметр модуля, указываеся путь к директории с docker-compose.yml
+    state: present # создаёт и запускает контейнер
+
+# проверяем состояние Vault - иницализирован ли и распечатан
+- name: Check hashicorp vault status
+  community.docker.docker_container_exec: # exec внутри контейнера Vault
+    container: "{{ vault_container_name }}" # default переменная
+    argv: ["vault", "status", "-format=json"] # статус в json
+  register: check_result # обьявляем переменную с результатами проверки
+  changed_when: false # ansible status ok
+  failed_when: false
+
+# останавливаем плей если Vault не инициализирован или запечатан
+- name: Stop playbook if hashicorp vault not init or sealed
+  ansible.builtin.fail:
+    msg: "Vault: initialized={{ vault_data.initialized | default(false) }}, sealed={{ vault_data.sealed | default(true) }}. Выполнить init/unseal по README.md и перезапустить playbook."
+  vars:
+    vault_data: "{{ check_result.stdout | default('{}') | from_json }}" # результат проверки
+  when: not (vault_data.initialized | default(false)) or (vault_data.sealed | default(true)) # условие, не инициализирован или запечатан

@@ -1,0 +1,8 @@
+---
+# выполняется только тогда, когда другая задача сообщила о запуске через notify
+# рестарт только при изменении конфига, один раз в конце play
+- name: Restart mariadb # в notify ссылается с учетом регистра
+  ansible.builtin.systemd:
+    name: mariadb
+    state: restarted
+    daemon_reload: true

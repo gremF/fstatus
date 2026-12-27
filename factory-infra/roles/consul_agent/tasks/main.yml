@@ -1,0 +1,135 @@
+---
+# ключ consul_key должен совпадать на master ноде и на всех агентах
+# задается всегда сперва в group_vars/xx/vault.yml через ansible-vault
+# соответственно если ключ не задан - останавливаем плей с сообщением
+- name: Stop playbook if consul_key is missing
+  ansible.builtin.fail:
+    msg: "consul_key не задан в group_vars"
+  when: consul_key | default('') | length == 0 # условие, ключ пустой; default('') перменная не определена или пустая строка
+
+# установка бинарника
+- name: Install consul agent binary
+  become: true
+  block:
+    # unzip нужен для zip-архива
+    - name: Install unzip
+      ansible.builtin.package:
+        name: unzip
+        state: present
+
+    # проверяем установленную версию, ставим/обновляем только если бинарника нет или другой версии
+    - name: Check consul agent version
+      ansible.builtin.command: "{{ consul_agent_bin }} version" # default переменная
+      register: check_bin
+      changed_when: false # сама проверка ничего не меняет, ansible status ok
+      failed_when: false # если бинарника нет - продолжаем плей
+
+    # качаем бинарник в tmp, распаковываем и закидываем в PATH, после директорию очищаем
+    - name: Download and install consul agent
+      when: check_bin.rc != 0 or consul_agent_version not in check_bin.stdout | default('')
+      block:
+        - name: Create tmp directory for consul agent
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: consul
+          register: bin_tmp
+
+        - name: Download consul agent zip
+          ansible.builtin.get_url:
+            url: "{{ consul_agent_bin_url }}" # default переменная
+            dest: "{{ bin_tmp.path }}/consul.zip" # default переменная
+            mode: "0644"
+
+        - name: Unpack consul agent zip
+          ansible.builtin.unarchive:
+            src: "{{ bin_tmp.path }}/consul.zip"
+            dest: "{{ bin_tmp.path }}"
+            remote_src: true # сообщаем просто распаковать, архив ранее скачан
+
+        - name: Install consul agent bin to PATH
+          ansible.builtin.copy:
+            src: "{{ bin_tmp.path }}/consul"
+            dest: "{{ consul_agent_bin }}" # default переменная
+            remote_src: true
+            mode: "0755" # делаем бинарник исполняемым
+          notify:
+            - Restart consul agent # рестарт только при обновлении бинарника, с учетом регистра в handlers
+
+        # чистим tmp
+        - name: Clean tmp directory
+          ansible.builtin.file:
+            path: "{{ bin_tmp.path }}"
+            state: absent
+          when: bin_tmp.path is defined
+
+# конфиги и systemd сервис
+- name: Configure consul agent
+  become: true
+  block:
+    # создаем директорию под данные агента
+    - name: Create consul agent data directory
+      ansible.builtin.file:
+        path: "{{ consul_agent_data_dir }}" # default переменная
+        state: directory
+        owner: "{{ consul_agent_user }}" # default переменная
+        group: "{{ consul_agent_group }}" # default переменная
+        mode: "0750"
+
+    # создаем директорию под конфиги агента
+    - name: Create consul agent config directory
+      ansible.builtin.file:
+        path: "{{ consul_agent_config_dir }}" # default переменная
+        state: directory
+        owner: "{{ consul_agent_user }}"
+        group: "{{ consul_agent_group }}"
+        mode: "0750"
+
+    # закидываем в созданную директорию /etc/consul.d/ конфиг consul.hcl из templates
+    - name: Deploy consul.hcl
+      ansible.builtin.template:
+        src: consul.hcl.j2
+        dest: "{{ consul_agent_config_dir }}/consul.hcl"
+        owner: root
+        group: root
+        mode: "0600" # только root, т.к. внутри ключ
+        backup: true # бекап конфига в случае изменений
+        validate: "{{ consul_agent_bin }} validate %s" # eсли конфиг битый — не запишется, останется старый
+      notify:
+        - Reload consul agent # мягкий reload конфигов, не рестарт, с учетом регистра в handlers
+
+    - name: Deploy consul systemd unit
+      ansible.builtin.template:
+        src: consul.service.j2
+        dest: /etc/systemd/system/consul.service
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      notify:
+        - Restart consul agent # рестарт при изменении юнита
+
+    # старт и автозагрузка systemd сервиса
+    - name: Ensure consul agent is enabled and running
+      ansible.builtin.systemd:
+        name: consul
+        state: started
+        enabled: true
+        daemon_reload: true
+
+# https://docs.ansible.com/ansible/latest/collections/ansible/builtin/uri_module.html
+# https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_loops.html#retrying-a-task-until-a-condition-is-met
+# проверка агента
+- name: Check consul agent
+  ansible.builtin.uri:
+    url: "http://{{ consul_agent_ip }}:8500/v1/agent/self" # endpoint агента
+    status_code: 200 # если не 200 - плей прерывается
+  register: check_agent
+  retries: 3 # кол-во попыток
+  delay: 2 # задержка между попытками
+  until: check_agent.status == 200 # условие для успеха
+  changed_when: false
+
+# сообщаем о проверке, если плей не прервался
+- name: Message check result
+  ansible.builtin.debug:
+    msg: "Consul-агент работает"

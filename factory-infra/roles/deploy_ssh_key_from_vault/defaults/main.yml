@@ -1,0 +1,29 @@
+---
+# имя пользователя для которого деплоим authorized_keys из Vault, проверяется/создается ролью
+# можно переопределить в group_vars, если на ноде другой пользователь
+ssh_vault_user: "user"
+
+# домашняя директория пользователя
+# можно переопределить в group_vars
+ssh_vault_user_home: "/home/{{ ssh_vault_user }}"
+
+# путь куда деплоим authorized_keys
+# можно переопределить в group_vars, если нужно записать в другое место
+ssh_vault_dir_path: "{{ ssh_vault_user_home }}/.ssh"
+
+# shell для пользователя если он создется ролью
+# можно переопределить в group_vars
+ssh_vault_user_shell: "/bin/bash"
+
+# имя секрета в Vault в kv/
+# можно переопределить в group_vars, если секреты лежат в другом месте
+vault_ssh_keys_path: "ssh-keys"
+
+# фильтр по имени ключа (поле key в UI Vault)
+# если не указано, деплоим ВСЕ SSH ключи из секрета на ноду
+# указано имя ключа, в данном случае "prod" или "stage" - деплоим только этот ключ. т.е. задается в group_vars в формате key_name: "prod"
+key_name: ""
+
+# token для доступа к Vault
+# ОБЯЗАТЕЛЬНО задаётся в group_vars и ЗАШИФРОВАН через ansible-vault
+vault_root_token: ""

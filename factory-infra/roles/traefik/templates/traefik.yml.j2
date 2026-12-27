@@ -1,0 +1,117 @@
+# static configuration
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+  aliasHeadersStrategy: delete # глобально для всех entryPoints (защита от спуфинга alias-headers)
+
+api:
+  dashboard: true
+  debug: false # fasle по умолчанию, безопаснее, но указан явно. true только для отладки через API (HTTP-эндпоинты /debug/*)
+
+ping: {} # используется в healthcheck
+
+entryPoints:
+  http:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: https
+          scheme: https
+          permanent: true
+  https:
+    address: ":443"
+
+serversTransport:
+  # true менее безопасно, но разрешает самоподписанные сертификаты
+  # на сторонние сервисы, без которых не работают изначально, н-р., Cockpit, Authentik, TrueNAS, Proxmox
+  # ! если все сервисы по HTTP на сервере - ставим false
+  # update: бэкенд fstatus по HTTP внутри сети, без TLS
+  insecureSkipVerify: false
+
+providers:
+  docker:
+    endpoint: "unix:///var/run/docker.sock" # прямой доступ к Docker API
+    exposedByDefault: false # только контейнеры с traefik.enable=true
+    network: {{ traefik_network }} # сеть для доступа к контейнерам
+  file:
+    directory: /config # размешать все конфиги в папке /config, дальнейшая вложенность не работает
+    watch: true
+
+certificatesResolvers:
+  le:
+    acme:
+      # caServer: https://acme-v02.api.letsencrypt.org/directory # по-умолчанию, получение основного сертификата
+      # caServer: https://acme-staging-v02.api.letsencrypt.org/directory # для проверки что выдается сертификат, тестовый без подписи
+      email: {{ traefik_acme_email }} # указать e-mail аккаунта у провайдера
+      storage: /acme.json
+      keyType: RSA4096 # самый защищённый, по умолчанию, можно EC256 - чуть менее стойкий, зато в разы производительней
+{% if traefik_acme_challenge == 'http' %}
+      httpChallenge:
+        entryPoint: http # HTTP-01, нужен проброс :80
+{% else %}
+      tlsChallenge: {} # нужен только проброс :443
+{% endif %}
+
+log:
+  level: "INFO"
+  filePath: "/var/log/traefik/traefik.log"
+  # format: json
+  maxSize: 100 # в Мегабайтах
+  compress: true
+
+accessLog:
+  addInternals: true
+  filePath: "/var/log/traefik/access.log"
+  filters:
+    statusCodes:
+      - "204-299"
+      - "400-599"
+  fields:
+    names:
+      StartUTC: drop # логи в локальном времени (TZ=Europe/Moscow)
+
+# # =============================================
+# # Debug and full log
+# # =============================================
+# log:
+#   level: "DEBUG"
+#   format: json
+#   maxSize: 100
+#   filePath: "/var/log/traefik/traefik.log"
+#   compress: true
+
+# accessLog:
+#   format: json
+#   addInternals: true
+#   filePath: "/var/log/traefik/access.log"
+#   fields:
+#     defaultMode: keep
+#     names:
+#       StartUTC: drop
+#       ClientHost: keep
+#       ClientPort: keep
+#       RequestHost: keep
+#       RequestPath: keep
+#       RequestProtocol: keep
+#       RequestMethod: keep
+#       RequestScheme: keep
+#       RequestContentSize: keep
+#       OriginStatus: keep
+#       DownstreamStatus: keep
+#       Duration: keep
+#       RouterName: keep
+#       ServiceName: keep
+#       ServiceURL: keep
+#       TLSServerName: keep
+#       TLSVersion: keep
+#       TLSUsedCipherSuite: keep
+#       OriginContentSize: keep
+#       DownstreamContentSize: keep
+#     headers:
+#       defaultMode: drop
+#       names:
+#         User-Agent: keep
+#         Referer: keep
+#         X-Forwarded-For: keep
+#         Content-Type: keep

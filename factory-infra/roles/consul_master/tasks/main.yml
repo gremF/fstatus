@@ -1,0 +1,115 @@
+---
+# ключ consul_key должен совпадать на master ноде и на всех агентах
+# задается всегда сперва в group_vars/xx/vault.yml через ansible-vault
+# соответственно если ключ не задан - останавливаем плей с сообщением
+- name: Stop playbook if consul_key is missing
+  ansible.builtin.fail:
+    msg: "consul_key не задан в group_vars"
+  when: consul_key | default('') | length == 0 # условие, ключ пустой; default('') перменная не определена или пустая строка
+
+- name: Deploy consul master
+  block:
+    # создаем директорию для контейнера
+    - name: Create consul master base directory
+      ansible.builtin.file:
+        path: "{{ consul_master_dir }}" # указываем путь, default переменная
+        state: directory # тип
+        owner: root
+        group: root
+        mode: "0755"
+
+    # создаем директорию data с владельцем consul из контейнера
+    - name: Create consul master data directory
+      ansible.builtin.file:
+        path: "{{ consul_master_dir }}/data" # default переменная
+        state: directory
+        owner: "{{ consul_master_uid }}" # default переменная
+        group: "{{ consul_master_gid }}" # default переменная
+        mode: "0750"
+
+    # созадем директорию config для конфигов .hcl
+    - name: Create consul master config directory
+      ansible.builtin.file:
+        path: "{{ consul_master_dir }}/config" # default переменная
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # # проверяем наличие файла .env с ключом, чтобы не генерировать каждый плей
+    # - name: Check .env file with key
+    #   ansible.builtin.stat:
+    #     path: "{{ consul_master_dir }}/.env" # default переменная
+    #   register: env
+
+    # # создаем ключ consul keygen, только если .env файла нет и ключ не задан в переменной
+    # - name: Create encrypt key
+    #   ansible.builtin.command: docker run --rm hashicorp/consul:{{ consul_master_version }} consul keygen # default переменная
+    #   register: key
+    #   changed_when: false # создание ключа ничего не меняет, ansible status ok, .env создается ниже
+    #   no_log: true # ключ не отображается в логах ansible
+    #   when:
+    #     - not env.stat.exists # условие, файл .env отсутствует
+    #     - consul_key | default('') | length == 0 # и ключ не задан в переменной
+
+    # закидываем ключ в .env рядом с compose, ключ подставиться в переменной ${CONSUL_KEY}
+    # ключ должен совпадать на мастер-ноде и на всех агентах
+    - name: Deploy .env file
+      ansible.builtin.copy:
+        dest: "{{ consul_master_dir }}/.env" # default переменная
+        content: |
+          CONSUL_KEY={{ consul_key }}
+        owner: root
+        group: root
+        mode: "0600" # файл только для root
+      no_log: true # ключ не отображается в логах ansible
+      notify:
+        - Restart consul master container # перезапуск через handlers, учитываем регистр
+
+    # создаем compose.yaml с backup'ом при изменениях и с пересозданием контейнера через notify
+    - name: Deploy consul master compose.yaml
+      ansible.builtin.template:
+        src: compose.yaml.j2
+        dest: "{{ consul_master_dir }}/compose.yaml" # default переменная
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true # compose.yaml в случае изменений с рестартом контейнера через notify
+      notify:
+        - Restart consul master container # перезапуск через handlers, учитываем регистр
+
+  become: true
+
+# # проверяем есть ли контейнер, если handlers пропускает перезапуск
+# - name: Check consul master container exists
+#   community.docker.docker_container_info:
+#     name: "{{ consul_master_container_name }}"
+#   register: check_container
+#   changed_when: false # проверка ничего не меняет, статус ansible ок
+
+# # запускаем контейнер только если его нет
+# - name: Start consul master container if not exists
+#   community.docker.docker_compose_v2:
+#     project_src: "{{ consul_master_dir }}" # default переменная
+#     state: present
+#   when: check_container.container is none
+
+# создаем контейнер, если его нет или поднимаем остановленный
+- name: Ensure consul master container is running
+  community.docker.docker_compose_v2:
+    project_src: "{{ consul_master_dir }}" # default переменная
+    state: present # создаёт и поднимает контейнер
+  become: true
+
+# проверка что контейнер запущен
+- name: Check consul master container exists
+  community.docker.docker_container_info:
+    name: "{{ consul_master_container_name }}" # имя контейнера, default переменная
+  register: check_container
+  changed_when: false # проверка ничего не меняет, статус ansible ок
+
+# сообщаем о результатах проверки
+- name: Message check result
+  ansible.builtin.debug:
+    # true - контейнер запущен
+    msg: "Consul-master запущен: {{ check_container.container.State.Running if check_container.container is not none else 'контейнер не найден' }}"

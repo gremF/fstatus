@@ -1,0 +1,12 @@
+---
+# перечитываем конфиги агентом - reload через сonsul, а не systemctl restart consul
+# выполняется только тогда, когда другая задача сообщила о запуске через notify
+- name: Reload consul agent # в notify ссылается с учетом регистра
+  ansible.builtin.command: consul reload
+
+# рестарт только при обновлении бинарника или юнита, один раз в конце play
+- name: Restart consul agent
+  ansible.builtin.systemd:
+    name: consul
+    state: restarted
+    daemon_reload: true

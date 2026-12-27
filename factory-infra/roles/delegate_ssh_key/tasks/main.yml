@@ -1,0 +1,58 @@
+---
+# делегирование:
+# передача SSH ключа от создаваемого пользователя (default переменная user_name) на выбранной инициирующей ноде (выбор через -e TARGET или inventory)
+# на целевую ноду делегирования - кидаем публичный ключ в authorized_keys для root через delegate_to
+# и проверяем доступ с инициирующей ноды от созданного пользователя
+
+# создаем пользователя и SSH ключ на инициирующей ноде
+- name: Create user with ssh key
+  ansible.builtin.user:
+    name: "{{ user_name }}"
+    home: "{{ user_home_directory }}"
+    shell: "{{ user_shell }}"
+    create_home: true
+    state: present
+    generate_ssh_key: true # генерируем приватный и публичный ключи без пароля
+    ssh_key_type: "{{ ssh_key_type }}"
+    ssh_key_file: "{{ ssh_key_file }}"
+  register: user # объявляем переменную с полученным результатом
+
+# создаем .ssh директорию на целевой ноде
+- name: Create .ssh directory on target
+  ansible.builtin.file:
+    path: "{{ delegate_home_directory }}/.ssh"
+    state: directory
+    owner: "{{ delegate_user_name }}"
+    group: "{{ delegate_user_name }}"
+    mode: "0700"
+  delegate_to: "{{ delegate_host }}" # задача выполняется на целевой ноде делегирования
+
+# дописываем публичный ключ на целевой ноде в authorized_keys
+- name: Add public key to target
+  ansible.builtin.lineinfile:
+    path: "{{ delegate_home_directory }}/.ssh/authorized_keys"
+    line: "{{ user.ssh_public_key }}" # данные публичного ключа из переменной
+    create: true
+    owner: "{{ delegate_user_name }}"
+    group: "{{ delegate_user_name }}"
+    mode: "0600"
+  delegate_to: "{{ delegate_host }}" # задача выполняется на целевой ноде с данными инициирующей ноды
+
+# проверяем доступ: от пользователя на инициирующей ноде логинимся на целевой ноде под root по переданному ключу
+# для теста добавили прием ключа если его нет known_hosts
+- name: Check ssh access to target
+  ansible.builtin.command: >
+    ssh -i {{ user_home_directory }}/{{ ssh_key_file }}
+    -p {{ delegate_port }}
+    -o StrictHostKeyChecking=accept-new 
+    -o BatchMode=yes
+    -o IdentitiesOnly=yes
+    {{ delegate_user_name }}@{{ delegate_ip }} whoami
+  become_user: "{{ user_name }}" # команда выполняется от созданного пользователя
+  register: check # обьявляем переменную с результатом проверки для debug
+  changed_when: false
+
+# выводим результат проверки
+- name: Show check result
+  ansible.builtin.debug:
+    msg: "{{ check.stdout }}"

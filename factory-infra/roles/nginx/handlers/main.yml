@@ -1,0 +1,14 @@
+---
+# выполняется только тогда, когда другая задача сообщила о запуске через notify
+# выполняется только один раз даже при нескольких вызовах и в конце плейбука
+
+# # проверка nginx config - если ошибочный, reload не выполнится
+# - name: Validate nginx config # в notify cсылается с учетом регистра
+#   ansible.builtin.command: nginx -t
+
+# перезагрузка nginx для принятия изменений
+# валидация конфига теперь внутри template через параметр validate: "/usr/sbin/nginx -t -c %s", проверяет временный файл (%s)
+- name: Reload nginx # в notify cсылается с учетом регистра
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded

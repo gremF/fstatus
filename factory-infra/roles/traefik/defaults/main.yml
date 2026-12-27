@@ -1,0 +1,12 @@
+---
+# default переменные для traefik
+traefik_version: "3.8" # фикc.тег
+traefik_container_name: traefik
+traefik_base_dir: /usr/local/bin/docker/traefik # bind mount для контейнера
+traefik_uid: 65534 # пользователь nobody
+traefik_gid: 65534
+traefik_network: monitoring # общая сеть стека мониторинга, external, создаётся ролью
+traefik_acme_email: admin@fstatus.ru # действующий e-mail
+traefik_domain: fstatus.ru
+traefik_app_port: 5000 # порт приложения внутри сети
+traefik_acme_challenge: tls # TLS-ALPN-01, нужен проброс :443

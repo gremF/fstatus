@@ -1,0 +1,88 @@
+---
+# установка hostname
+- name: Set hostname from inventory configurations
+  ansible.builtin.hostname:
+    # добавлена переменная hostname для работы из приоритетного hosts
+    name: "{{ hostname | default(inventory_hostname) }}"
+
+# установка часового пояса
+- name: Set timezone from variable
+  community.general.timezone:
+    name: "{{ timezone_region }}/{{ timezone_city }}"
+
+# настройка swap
+- block:
+    # определяем ФС директории, где будет лежать swap-файл
+    - name: Detect filesystem type for swap directory
+      ansible.builtin.shell: findmnt -n -o FSTYPE --target {{ swapfile_path | dirname }}
+      register: swap_fs_type
+      changed_when: false
+
+    # создаем файл под swap с размером из приоритетной переменной (для btrfs, ядро 5.15+)
+    - name: Create a swap file (btrfs)
+      ansible.builtin.shell: btrfs filesystem mkswapfile -s {{ swap_size }} {{ swapfile_path }}
+      args:
+        creates: "{{ swapfile_path }}" # проверка для модуля shell на существование файла или нет
+      when: swap_fs_type.stdout == 'btrfs' # активируется, если swap_fs_type = btrfs
+
+    # создаем файл под swap с размером из приоритетной переменной (для ext4/xfs)
+    - name: Create a swap file (ext4/xfs)
+      ansible.builtin.shell: fallocate -l {{ swap_size }} {{ swapfile_path }}
+      args:
+        creates: "{{ swapfile_path }}" # проверка для модуля shell на существование файла или нет
+      register: create_swap_ext4_xfs
+      when: swap_fs_type.stdout in ['ext4', 'xfs'] # активируется, если swap_fs_type = ext4 или xfs
+
+    # форматируем данный файл в swap (только для ext4/xfs, btrfs filesystem mkswapfile уже форматирует)
+    - name: Format to swap file
+      ansible.builtin.shell: mkswap {{ swapfile_path }}
+      when:
+        - swap_fs_type.stdout in ['ext4', 'xfs'] # активируется, если swap_fs_type - ext4 или xfs
+        - create_swap_ext4_xfs is changed # проверка через тест ansible: https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_tests.html
+
+    # устанавливаем владельца и права доступа для данного файла
+    - name: Set the permissions on file
+      ansible.builtin.file:
+        path: "{{ swapfile_path }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    # проверяем активен ли swap
+    - name: Check active swap
+      ansible.builtin.shell: swapon
+      register: active_swap
+      changed_when: false
+
+    # активируем swap
+    - name: Enable the swap file
+      ansible.builtin.shell: swapon {{ swapfile_path }}
+      when: swapfile_path not in active_swap.stdout # активируем, если active_swap = false
+
+    # прописываем swap в автозагрузки по стандартным параметрам: /swap.img none swap default 0 0
+    - name: Add swap to /etc/fstab
+      ansible.builtin.mount:
+        name: none
+        src: "{{ swapfile_path }}"
+        fstype: swap
+        opts: defaults
+        passno: 0
+        dump: 0
+        state: present # запись в fstab должна быть добавлена, если ее нет
+
+# Install packages
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: yes # равносильно apt update
+    cache_valid_time: 259200 # обновлять кэш только если он старше 72h, в секундах
+  become: true
+
+- name: Install system packages
+  ansible.builtin.apt:
+    name: "{{ item }}" # переменная для получения вывода от цикла
+    state: present # установить, absent - удалить
+  become: true
+  loop: "{{ packages }}" # перменная прописана в group_vars для раздельной установки по группам
+  # loop_control:
+  #  pause: 2 # секунды, задержка между итерациями, в случае, если в group_vars используеся dict
+  #  label: "{{ item }}" # для модификации/сокращения вывода

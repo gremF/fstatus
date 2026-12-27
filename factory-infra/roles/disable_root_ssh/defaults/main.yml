@@ -1,0 +1,4 @@
+---
+ssh_config_paths:
+  - /etc/ssh/sshd_config
+  - /etc/ssh/sshd_config.d/*.conf

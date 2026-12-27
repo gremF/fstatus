@@ -1,0 +1,18 @@
+[Unit]
+Description=Nginx Exporter
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# запуск под пользователем, которого ранее создали
+User={{ nginx_exporter_user }}
+Group={{ nginx_exporter_group }}
+# простой юнит, запуск процесса ExecStart
+Type=simple
+# ngnix_exporter забирает stub_status у nginx и отдает метрики на порт exporter'a
+ExecStart={{ nginx_exporter_bin }} --nginx.scrape-uri={{ nginx_exporter_stub_uri }} --web.listen-address=:{{ nginx_exporter_port }}
+# рестарт юнита при падении
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

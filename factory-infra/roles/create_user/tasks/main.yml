@@ -1,0 +1,9 @@
+---
+- name: Create user
+  ansible.builtin.user:
+    name: "{{ user_name }}"
+    home: "{{ user_home }}"
+    shell: "{{ user_shell }}"
+    comment: "{{ user_comment }}"
+    create_home: true
+    state: present

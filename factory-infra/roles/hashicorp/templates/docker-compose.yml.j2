@@ -1,0 +1,44 @@
+---
+services:
+  hashicorp-vault:
+    image: "hashicorp/vault:{{ vault_version }}" # фиксированный тег вместо latest
+    container_name: "{{ vault_container_name }}" # имя контейнера
+    restart: unless-stopped # поднимется сам после reboot
+    environment:
+      VAULT_ADDR: "http://{{ vault_ip }}:{{ vault_port }}"
+    ports:
+      - "127.0.0.1:{{ vault_port }}:8200" # проброс порта только локально
+    volumes:
+      - "{{ vault_base_dir }}/file:/vault/file/:rw" # file storage, владелец vault через переменные, согласно документации
+      - "{{ vault_base_dir }}/config.hcl:/vault/config/config.hcl:ro" # конфиг только на чтение
+    command: server
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=64m
+      - /run:noexec,nosuid,nodev,size=16m
+      # vault login пишет ~/.vault-token
+      - /home/vault:noexec,nosuid,nodev,size=16m,uid=100,gid=1000,mode=0700
+    cap_drop: # отключаем все capabilities
+      - ALL
+    cap_add:
+      - IPC_LOCK # вкл. только нужные: предотвращает выгрузку ключей из RAM на диск
+    user: "100:1000" # non-root пользователь, UID/GID согласно документации
+    security_opt:
+      - no-new-privileges:true # запрет повышения привилегий
+    entrypoint: "vault server -config /vault/config/config.hcl"
+    healthcheck: # проверка доступности Vault
+      test: ["CMD", "vault", "status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "2.0"
+          pids: 265
+        reservations:
+          memory: 256M
+          cpus: "0.5"
+

@@ -1,0 +1,63 @@
+name: traefik
+services:
+  traefik:
+    image: traefik:{{ traefik_version }} # фиксированный major
+    init: true
+    container_name: {{ traefik_container_name }}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    # secure
+    user: "{{ traefik_uid }}:{{ traefik_gid }}" # запуск от непривилегированного пользователя (nobody)
+    group_add:
+      - "{{ docker_gid }}" # добавляем nobody в группу docker
+    cap_drop: # сброс capabilities
+      - ALL
+    # cap_add:
+    #   - NET_BIND_SERVICE # только для привязки к портам <1024 (80/443)
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,uid={{ traefik_uid }},gid={{ traefik_gid }},mode=0755 # обязательно при read_only: true
+    # Namespaces
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "2.0"
+          pids: 100 # защита от fork-bomb
+        reservations: # гарантированные мин. ресурсы
+          memory: 128M
+          cpus: "0.25"
+    security_opt:
+      - no-new-privileges=true # запрет повышения привилегий
+    environment:
+      - TZ=Europe/Moscow
+    networks:
+      - {{ traefik_network }} # сеть создаётся ролью, external
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro # RO
+      - {{ traefik_base_dir }}/static/traefik.yml:/traefik.yml:ro # статическая конфигурация
+      - {{ traefik_base_dir }}/acme/acme.json:/acme.json:rw # данные сертификатов
+      - {{ traefik_base_dir }}/config:/config:ro # динамическая конфигурация и middleware
+      - {{ traefik_base_dir }}/auth:/auth:ro # хеши auth
+      - {{ traefik_base_dir }}/logs:/var/log/traefik:rw # логи
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.traefik.entrypoints=https"
+      - "traefik.http.routers.traefik.rule=Host(`traefik.{{ traefik_domain }}`) && (PathPrefix(`/api`) || PathPrefix(`/dashboard`))"
+      # !ПОРЯДОК middlewares ВАЖЕН!
+      - "traefik.http.routers.traefik.middlewares=default-whitelist@file,auth-traefik@file,rate-limit@file,default-headers@file"
+      - "traefik.http.routers.traefik.tls=true"
+      - "traefik.http.routers.traefik.tls.certresolver=le" # регистратор
+      - "traefik.http.routers.traefik.service=api@internal" # API Traefik
+
+networks:
+  {{ traefik_network }}:
+    name: {{ traefik_network }}
+    external: true

@@ -1,0 +1,15 @@
+---
+# default переменные для consul-master ноды
+consul_master_version: "2.1.1" # фиксированный тег вместо latest
+consul_master_container_name: consul-master # имя контейнера
+consul_master_dir: /usr/local/bin/docker/consul_master # bind mount для контейнера
+consul_master_uid: 100 # пользователь consul внутри образа, согласно документации
+consul_master_gid: 1000
+consul_master_ip: "{{ ansible_facts['default_ipv4']['address'] }}" # IP этой ноды, подтягивается из ansible.facts
+consul_master_interface: eth0 # имя интерфейса внутри контейнера, для связи между consul нодами
+consul_datacenter: dc1 # имя датацентра, у агентов должно совпадать
+consul_master_bootstrap_expect: 1 # кворум: минимум серверов; на проде 3+
+consul_master_ui_port: 8500 # UI
+# отключить - true
+# consul_master_traefik_ui: false # WEB морда, false если через Traefik, условие в compose.yaml (для варианта когда treafik на ноде с master)
+consul_master_name: consul-master # имя consul master ноды

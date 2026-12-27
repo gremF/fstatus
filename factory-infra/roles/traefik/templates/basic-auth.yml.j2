@@ -1,0 +1,19 @@
+
+# Dynamic configuration
+# Middlewares Basic Auth
+# https://doc.traefik.io/traefik/middlewares/http/basicauth/
+# хэши генерирует Ansible из HashiCorp Vault
+http:
+  middlewares:
+    auth-stage:
+      basicAuth:
+        usersFile: /auth/stage
+    auth-prod:
+      basicAuth:
+        usersFile: /auth/prod
+    auth-grafana:
+      basicAuth:
+        usersFile: /auth/grafana # дашборд Grafana
+    auth-traefik:
+      basicAuth:
+        usersFile: /auth/traefik # дашборд Traefik

@@ -1,0 +1,11 @@
+---
+#docker_user: gf
+docker_packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-buildx-plugin
+  # - docker-compose-plugin # устанавливаем через бинарник
+
+# https://github.com/docker/compose/releases
+docker_compose_version: "v5.8.0"

@@ -1,0 +1,22 @@
+---
+# адрес и образ для jobs
+runner_url: "https://gitlab.com/"
+runner_image: "docker:27-cli"
+
+# образ раннера и базовая директория
+gitlab_runner_image: "gitlab/gitlab-runner:alpine-v19.6.2"
+gitlab_runner_base_dir: "/gitlab-runner"
+
+# пользователь раннера
+gitlab_runner_username: "gitlab-runner"
+gitlab_runner_groupname: "gitlab-runner"
+
+# список раннеров (имена, executor, имена переменных с токенами) для всех циклов роли
+gitlab_runners:
+  - name: "docker-shell-runner"
+    executor: "shell"
+    token: "RUNNER_TOKEN_SHELL"
+
+  - name: "docker-dind-runner"
+    executor: "docker"
+    token: "RUNNER_TOKEN_DOCKER"

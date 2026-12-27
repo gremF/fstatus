@@ -1,0 +1,96 @@
+---
+# Подготовка репозитория Docker
+- block:
+    - name: Create keyrings directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+    # https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository
+    - name: Add GPG key for docker
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+        force: true
+
+    # факты ansible: https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_vars_facts.html
+    # https://manpages.debian.org/testing/apt/sources.list.5.en.html#DEB822-STYLE_FORMAT
+    - name: Add repository for docker
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/docker.sources
+        content: |
+          Types: deb
+          URIs: https://download.docker.com/linux/ubuntu
+          Suites: {{ ansible_facts['distribution_release'] }}
+          Components: stable
+          Architectures: amd64 arm64
+          Signed-By: /etc/apt/keyrings/docker.asc
+        owner: root
+        group: root
+        mode: "0644"
+      register: repo # обьявляем переменную с результатами добавления/изменения репо
+  become: true
+
+# обновляем кеш при изменении репо или если кеш старше 72h
+- name: Update apt cache after adding new repo
+  ansible.builtin.apt:
+    update_cache: yes
+    cache_valid_time: "{{ 0 if repo.changed else 259200 }}" # 259200s = 72h
+  become: true
+
+- name: Install docker packages
+  ansible.builtin.apt:
+    name: "{{ item }}" # переменная для получения вывода от цикла
+    state: present
+  become: true
+  loop: "{{ docker_packages }}"
+
+# отдельная установка docker compose из бинарника,{{ docker_compose_version }} обьявлена в defaults и group_vars
+# cоздаем директорию для плагинов Docker CLI (https://github.com/docker/compose)
+- name: Ensure docker cli-plugins directory exists
+  ansible.builtin.file:
+    path: /usr/local/lib/docker/cli-plugins
+    state: directory
+    mode: "0755"
+  become: true
+
+# cкачиваем бинарник эту директорию под именем docker-compose (# https://github.com/docker/compose/releases)
+- name: Download docker-compose binary as CLI plugin
+  ansible.builtin.get_url:
+    # получении архитектуры для корректного линка через ansible_facts
+    url: "https://github.com/docker/compose/releases/download/{{ docker_compose_version }}/docker-compose-linux-{{ ansible_facts['architecture'] }}"
+    dest: /usr/local/lib/docker/cli-plugins/docker-compose
+    mode: "0755"
+  become: true
+
+# берем SSH-пользователя из ansible.cfg до переключения на root из-за become: true
+- name: Get SSH login user
+  ansible.builtin.command: whoami
+  register: ssh_login_user
+  changed_when: false
+  become: false # без become, чтобы whoami вернул пользователя из ansible.cfg, а не root
+
+# добавление пользователя в группу docker
+# переменные для user https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/user_module.html
+- name: Add user to docker group
+  ansible.builtin.user:
+    name: "{{ docker_user | default(ssh_login_user.stdout) }}" # берем приоритетную переменную пользователя в роли или SSH пользователя
+    groups: docker
+    append: yes # добавляет в группу
+  # ansible.builtin.command:
+  #   cmd: usermod -aG docker {{ docker_user | default(ssh_login_user.stdout) }} # берем приоритетную переменную роли или текущего пользователя SSH
+  become: true
+
+# проверяем что пользователь в группе docker
+- name: Verify user is in docker group
+  ansible.builtin.shell: grep "docker" /etc/group | grep "{{ docker_user | default(ssh_login_user.stdout) }}"
+  changed_when: false
+
+# Проверка и запуск сервиса
+- name: Ensure docker service is started and enabled
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: yes
+  become: true

@@ -1,0 +1,11 @@
+---
+# первоначальная настройка всех нод
+- name: Create new user with SSH/sudo and disable ssh root/password login
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - role: create_user
+    - role: deploy_ssh_key
+    - role: add_user_to_sudoers
+    - role: disable_root_ssh

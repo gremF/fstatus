@@ -1,0 +1,36 @@
+---
+# создание пользователя для gitlab runner
+- name: Create gitlab-runner user
+  ansible.builtin.user:
+    name: gitlab-runner
+    comment: GitLab Runner
+    home: /home/gitlab-runner
+    shell: /bin/bash
+    create_home: true
+
+# скачивание бинарника
+- name: Download gitlab-runner binary
+  ansible.builtin.get_url:
+    url: "{{ gitlab_runner_download_url }}"
+    dest: /usr/local/bin/gitlab-runner # путь для бинарника
+    mode: "0755" # делает бинарник исполняемым 
+    force: false # не скачивать, если уже есть
+
+# установка gitlab runner
+#   --user=gitlab-runner — созданный пользователь gitlab-runner
+#   --working-directory=/home/gitlab-runner — путь для хранения данных
+- name: Install gitlab-runner as service
+  ansible.builtin.command: >
+    /usr/local/bin/gitlab-runner install
+    --user=gitlab-runner
+    --working-directory=/home/gitlab-runner
+  args:
+    creates: /etc/systemd/system/gitlab-runner.service  # пропустит, если сервис уже установлен
+
+# запуск сервиса
+- name: Start gitlab-runner service
+  ansible.builtin.systemd:
+    name: gitlab-runner
+    state: started
+    enabled: true
+    daemon_reload: true

@@ -1,0 +1,22 @@
+---
+# default переменные для mysql exporter'a
+# mysql_passwd задается в group_vars/xx/vault.yml через ansible-vault
+# !предварительно указать джобу 'mysql' в конфиге Prometheus и ноду с Prometheus в inventory.ini
+
+# https://github.com/prometheus/mysqld_exporter/releases/
+mysql_exporter_version: "0.21.0" # фиксированная версия вместо latest
+# сбор ansible.facts для определния архитектур ноды для скачивания корректного бинарника
+mysql_exporter_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'armv7'}.get(ansible_facts['architecture'], 'amd64') }}"
+# соответственно путь до бинарника с учетом полученных данных
+mysql_exporter_bin_url: "https://github.com/prometheus/mysqld_exporter/releases/download/v{{ mysql_exporter_version }}/mysqld_exporter-{{ mysql_exporter_version }}.linux-{{ mysql_exporter_arch }}.tar.gz"
+mysql_exporter_bin: /usr/local/bin/mysqld_exporter # путь бинарника в PATH
+mysql_exporter_user: mysql_exporter # пользователь и он же для БД
+mysql_exporter_group: mysql_exporter
+mysql_exporter_port: 3306 # порт БД
+mysql_exporter_metrics_port: 9104 # порт для метрик exporter'a
+mysql_exporter_ip: 127.0.0.1 # локально, т.к связка с локальной БД
+
+# переменные для деплоя таргет-файлов на ноду с Prometheus, для джобы mysql ( mysql_*.yaml)
+mysql_exporter_prom_node: "{{ prom_node }}" # для определения ноды с Prometheus и деплоя таргет-файла, определена в inventory.ini
+mysql_exporter_target_dir: /usr/local/bin/docker/prometheus/hosts # директория с таргет-файлами
+mysql_exporter_target_name: "mysql_{{ inventory_hostname }}.yaml" # префикс mysql_под имя ноды.yaml

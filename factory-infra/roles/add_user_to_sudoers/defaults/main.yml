@@ -1,0 +1,4 @@
+---
+sudo_user_name: "{{ user_name }}"
+sudo_rule: "{{ sudo_user_name }} ALL=(ALL) NOPASSWD:ALL"
+sudoers_file: "/etc/sudoers.d/{{ sudo_user_name }}"

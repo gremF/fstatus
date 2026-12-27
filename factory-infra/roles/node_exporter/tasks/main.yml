@@ -1,0 +1,112 @@
+---
+# установка пользователя и бинарника
+- name: Install node_exporter
+  become: true
+  block:
+    # создаем пользователя, если его нет
+    - name: Create node_exporter user
+      ansible.builtin.user:
+        name: "{{ node_exporter_user }}" # default переменная
+        create_home: false # без $HOME
+        shell: /usr/sbin/nologin # и без shell'a
+        system: true
+
+    # проверяем установленную версию: ставим/обновляем только если бинарника нет или другая версия
+    - name: Check node_exporter version
+      ansible.builtin.command: "{{ node_exporter_bin }} --version" # default переменная
+      register: check_bin
+      changed_when: false # сама проверка ничего не меняет, статус ansible ok
+      failed_when: false # если бинарника нет - продолжаем плей
+
+    # качаем бинарник в tmp, распаковываем и закидываем в PATH, после директорию очищаем
+    # оказывается версия у экспортера выводится в stderr
+    - name: Download and install node_exporter
+      when: check_bin.rc != 0 or node_exporter_version not in (check_bin.stdout | default('')) ~ (check_bin.stderr | default(''))
+      block:
+        - name: Create tmp directory for node_exporter
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: node_exporter
+          register: bin_tmp
+
+        - name: Download node_exporter archive
+          ansible.builtin.get_url:
+            url: "{{ node_exporter_bin_url }}" # default переменная
+            dest: "{{ bin_tmp.path }}/node_exporter.tar.gz" # default переменная
+            mode: "0644"
+
+        - name: Unpack node_exporter archive
+          ansible.builtin.unarchive:
+            src: "{{ bin_tmp.path }}/node_exporter.tar.gz"
+            dest: "{{ bin_tmp.path }}"
+            remote_src: true # сообщаем просто распаковать, архив ранее скачан
+
+        - name: Install node_exporter bin to PATH
+          ansible.builtin.copy:
+            src: "{{ bin_tmp.path }}/node_exporter-{{ node_exporter_version }}.linux-{{ node_exporter_arch }}/node_exporter"
+            dest: "{{ node_exporter_bin }}"
+            remote_src: true
+            mode: "0755" # делает бинарник исполняемым
+          notify:
+            - Restart node_exporter # рестарт только при обновлении бинарника, с учетом регистра в handlers
+
+        # чистим tmp
+        - name: Clean tmp directory
+          ansible.builtin.file:
+            path: "{{ bin_tmp.path }}"
+            state: absent
+          when: bin_tmp.path is defined
+
+# конфиги и systemd сервис
+- name: Configure node_exporter
+  become: true
+  block:
+    - name: Deploy node_exporter systemd unit
+      ansible.builtin.template:
+        src: node_exporter.service.j2
+        dest: /etc/systemd/system/node_exporter.service
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      notify:
+        - Restart node_exporter # рестарт при изменении юнита
+
+    # старт и автозагрузка systemd сервиса
+    - name: Ensure node_exporter is enabled and running
+      ansible.builtin.systemd:
+        name: node_exporter
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    # consul-агент должен быть установлен ДО node exporter'a: роль consul_agent выполняется перед ролью node_exporter
+    # закидываем конфиг
+    - name: Deploy node_exporter config
+      ansible.builtin.template:
+        src: node_exporter.json.j2
+        dest: "{{ node_exporter_config_dir }}/node_exporter.json"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      notify:
+        - Reload consul agent # мягкий reload конфигов, не рестарт, с учетом регистра в handlers
+
+# https://docs.ansible.com/ansible/latest/collections/ansible/builtin/uri_module.html
+# https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_loops.html#retrying-a-task-until-a-condition-is-met
+# проверка экспортера
+- name: Check node_exporter
+  ansible.builtin.uri:
+    url: "http://{{ ansible_facts['default_ipv4']['address'] }}:{{ node_exporter_port }}/metrics" # endpoin метрик
+    status_code: 200 # если не 200 - плей прерывается
+  register: check_metrics
+  retries: 3 # кол-во попыток
+  delay: 2 # задержка между попытками
+  until: check_metrics.status == 200 # условие для успеха
+  changed_when: false
+
+# сообщаем о проверке, если плей не прервался
+- name: Message check result
+  ansible.builtin.debug:
+    msg: "Node_exporter работает"

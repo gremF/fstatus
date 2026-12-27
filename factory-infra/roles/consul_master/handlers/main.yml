@@ -1,0 +1,10 @@
+---
+# выполняется только тогда, когда другая задача сообщила о запуске через notify
+# выполняется только один раз даже при нескольких вызовах и в конце плейбука
+# пересоздаём контейнер с новым конфигом
+- name: Restart consul master container # в notify ссылается с учетом регистра
+  community.docker.docker_compose_v2:
+    project_src: "{{ consul_master_dir }}" # bind mounts контейнера, deafult переменная
+    state: present
+    recreate: always # пересоздание контейнера
+  become: true

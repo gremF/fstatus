@@ -1,0 +1,66 @@
+# dynamic configuration
+# =============================================
+# Routers
+# =============================================
+
+http:
+  routers:
+    # приложение на ноде stage
+    stage:
+      entryPoints:
+        - "https" # применяемый редирект
+      rule: "Host(`stage.{{ traefik_domain }}`)"
+      middlewares:
+        # !ПОРЯДОК middlewares ВАЖЕН!
+        - auth-stage # Basic Auth stage из HashiCorp Vault
+        - rate-limit # защита от DDoS (опционально) не нужно, если локально
+        - default-headers # глобальный default-headers.yml
+      tls:
+        certResolver: le
+      service: stage
+
+    # приложение на ноде prod
+    prod:
+      entryPoints:
+        - "https" # применяемый редирект
+      rule: "Host(`prod.{{ traefik_domain }}`)"
+      middlewares:
+        # !ПОРЯДОК middlewares ВАЖЕН!
+        - auth-prod # Basic Auth stage из HashiCorp Vault
+        - rate-limit # защита от DDoS (опционально) не нужно, если локально
+        - default-headers # глобальный default-headers.yml
+      tls:
+        certResolver: le
+      service: prod
+
+
+  # =============================================
+  # Services
+  # =============================================
+
+  services:
+    # приложение на ноде stage
+    stage:
+      loadBalancer:
+        servers:
+          # !для https в адресе, если сервис не работает без своего самоподп. сертификата, в traefik.yml нужно insecureSkipVerify: true
+          # берем данные из inventory
+          - url: "http://{{ hostvars['fstatus-stage'].ansible_host }}:{{ traefik_app_port }}"
+        passHostHeader: true
+        healthCheck:
+          path: /health
+          interval: 10s
+          timeout: 3s
+
+    # приложение на ноде prod
+    prod:
+      loadBalancer:
+        servers:
+          # !для https в адресе, если сервис не работает без своего самоподп. сертификата, в traefik.yml нужно insecureSkipVerify: true
+          # берем данные из inventory
+          - url: "http://{{ hostvars['fstatus-prod'].ansible_host }}:{{ traefik_app_port }}"
+        passHostHeader: true
+        healthCheck:
+          path: /health
+          interval: 10s
+          timeout: 3s

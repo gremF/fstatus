@@ -1,0 +1,20 @@
+---
+# default переменные для nginx exporter'a на agent ноде
+# https://github.com/nginx/nginx-prometheus-exporter/releases
+nginx_exporter_version: "1.5.4" # фиксированная версия вместо latest
+# сбор ansible.facts для определния архитектур ноды для скачивания корректного бинарника
+nginx_exporter_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'armv7'}.get(ansible_facts['architecture'], 'amd64') }}"
+# соответственно путь до бинарника с учетом полученных данных
+nginx_exporter_bin_url: "https://github.com/nginx/nginx-prometheus-exporter/releases/download/v{{ nginx_exporter_version }}/nginx-prometheus-exporter_{{ nginx_exporter_version }}_linux_{{ nginx_exporter_arch }}.tar.gz"
+nginx_exporter_bin: /usr/local/bin/nginx-prometheus-exporter # путь бинарника в PATH
+nginx_exporter_user: nginx_exporter # пользователь nginx_exporter
+nginx_exporter_group: nginx_exporter
+nginx_exporter_port: 9113 # порт для сбора метрик
+
+# https://nginx.org/en/docs/http/ngx_http_stub_status_module.html (модуль nginx пердоставляющий метрики )
+# exporter берет данные с stub_status и конвертирует в формат Prometheus'a
+# добавляем отдельный server в http {} в шаблон nginx.conf.j2 (роль nginx), сразу после основного server
+# !меняем порт и путь в nginx.conf - меняем и тут
+nginx_exporter_stub_uri: "http://127.0.0.1:8080/stub_status"
+nginx_exporter_config_dir: /etc/consul.d
+nginx_exporter_name: nginx_exporter # имя сервиса, должно совпадать с services: в prometheus.yml

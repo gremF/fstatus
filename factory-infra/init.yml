@@ -1,0 +1,17 @@
+# клонирование директории roles из репо
+---
+- name: Clone git repo to roles directory
+  hosts: localhost
+  gather_facts: no
+  tasks:
+    - name: Check if roles directory exists
+      ansible.builtin.file:
+        path: "roles"
+        state: directory
+
+    - name: Clone git repo into roles directory
+      ansible.builtin.git:
+        repo: "git@gitlab.com:gremf/ansible-roles.git"
+        dest: "roles"
+        version: main
+        force: yes

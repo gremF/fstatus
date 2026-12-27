@@ -1,0 +1,275 @@
+# ==============================================================================
+# IP и порты и aliases (stage/prod) прописаны в ~/.ssh/config на runner-ноде
+# требуется для подключения runner-ноды к нодам stage и prod
+# или внести переменные в GitLab - settings - CI/CD - variables
+# ==============================================================================
+
+# ==============================================================================
+# update: пайплайн ТОЛЬКО ручной, в GitLab UI: Pipeline - New Pipeline
+# ветка выбирается в dropdown-меню GitLab "Run for branch name or tag"
+# нода выбирается в ENVIRONMENT (переменная с options ниже)
+# options же размещается в spec:inputs
+
+# ==============================================================================
+# update: создаем шаблоны для docker compose-исполнения вместо docker run в джобе deploy
+# в GitLab UI: project (lf-test) - Settings - CI/CD - Variables
+# переменные STAGE_COMPOSE_TEMPLATE и PRODUCTION_COMPOSE_TEMPLATE
+# (Type File, visible, not protected, expand variable reference: enabled)
+# Value:
+# services:
+#   ${PROJECT_NAME}:
+#     image: $REGISTRY_IMAGE:$TAG
+#     container_name: ${PROJECT_NAME}
+#
+# значения ${PROJECT_NAME}, $REGISTRY_IMAGE, $TAG GitLab подставит из переменных ниже
+# ==============================================================================
+
+# значения ENVIRONMENT размещены и приходят из основного проекта (lf-test) через include
+# глобальные переменные
+variables:
+  # default шаблон имени образа: registry/проект:ветка_хэш
+  IMAGE_NAME: "$CI_REGISTRY_IMAGE:${CI_COMMIT_REF_NAME}_${CI_COMMIT_SHORT_SHA}"
+  # пользователь для ssh подключения к нодам stage и prod
+  # настроен единый, тот что применялся к конфигурации нод по средствам ansible
+  SSH_USER: "gf"
+
+  # update: указываем переменные для подстановки в шаблоны из GitLab (file-переменные)
+  PROJECT_NAME: "$CI_PROJECT_NAME" # объявляем имя проекта, GitLab подставит его в шаблон вместо ${PROJECT_NAME}
+  REGISTRY_IMAGE: "$CI_REGISTRY_IMAGE" # объявляем путь образа в registry, GitLab подставит его вместо $REGISTRY_IMAGE
+  TAG: "${CI_COMMIT_REF_NAME}_${CI_COMMIT_SHORT_SHA}" # объявляем тег ветка_хэш (как в build_image), GitLab подставит его вместо $TAG
+
+# набор задач, которые будут выполнены при запуске пайплайна
+stages:
+  - build
+  # - test
+  - deploy
+  - report
+
+# глобальные артефакты: сохраняем директорию docs как артефакт со сроком хранения для всех job (GitLab сам соберет в zip-файл)
+# можно переопределить в каждой job'е по отдельности, !но уже без ключа default
+default:
+  artifacts:
+    when: always # сохранять docs/ даже при неудачном выполнении джоб
+    paths:
+      - docs/
+    expire_in: 1 week
+
+# ==============================================================================
+# build_image: runner-docker-build собирает образ через kaniko
+# ==============================================================================
+
+build_image: # название job'ы (отображается в списке пайплайна GitLab)
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:v1.24.0-debug # -debug = с shell
+    entrypoint: [""] # пустой entrypoint, иначе выполнение команд уйдет в entrypoint образа - ["/kaniko/executor"]
+  tags:
+    # - runner-docker-build # тег раннера в GitLab для kaniko-сборки образа
+    - docker-dind-runner # update: новый тег docker-раннера в контейнере
+  script:
+    - mkdir -p docs # создаем директорию для артефактов для build_image
+    - mkdir -p /kaniko/.docker # каталог, в который kaniko ищет docker-конфиг авторизации
+
+    # пишем config.json для kaniko, все три значения - автопеременные GitLab
+    - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > /kaniko/.docker/config.json
+
+    # ========================================================================
+    # debug mode: job остановится на exit 1
+    # ========================================================================
+    # - echo $CI_REGISTRY # адрес репо, автопеременная GitLab
+    # - echo $CI_REGISTRY_USER # имя пользователя для авторизации в репо, автопеременная GitLab
+    # - echo $CI_REGISTRY_PASSWORD # токен для репо, автопеременная GitLab
+    # - echo $CI_PROJECT_NAME # имя проекта (н-р, lf-test), автопеременная GitLab
+    # - echo $CI_COMMIT_REF_NAME # текущая ветка (dev/main/), автопеременная GitLab, к ней привязаны rules
+    # - echo $CI_COMMIT_SHORT_SHA # короткий хеш коммита, автопеременная GitLab, идёт в тег dev_/main_
+    # - echo $ENVIRONMENT # значения из dropdown-меню - STAGE / PRODUCTION / N/A
+    # - echo $SSH_HOST # dest, куда пойдет деплой - stage / prod
+    # - exit 1 # остановка после вывода всего блока, до kaniko дело не доходит
+    # ========================================================================
+
+    # сборка:
+    # --cache - включаем кэш слоёв
+    # --cache-repo - путь, куда пишем кэш, в данном случае в репо, не локальный ($CI_REGISTRY_IMAGE - автопеременная GitLab)
+    # --context и --dockerfile - директория с кодом проекта и Dockerfile из нее, $CI_PROJECT_DIR автопеременная GitLab
+    # --destination — итоговый образ в тегом dev или main или latest (IMAGE_NAME подставляется из rules)
+    #  stdoot/stderr от kaniko идет в артефакт docs/build.log; cat же возвращает его в консоль GitLab (trace), иначе в trace этого вывода не будет
+    - /kaniko/executor --cache --cache-repo $CI_REGISTRY_IMAGE --context $CI_PROJECT_DIR --dockerfile $CI_PROJECT_DIR/Dockerfile --destination $IMAGE_NAME --destination $CI_REGISTRY_IMAGE:latest > docs/build.log 2>&1
+    - cat docs/build.log
+
+  # $CI_REGISTRY_IMAGE - автопеременная GitLab абсолютного пути (https://docs.gitlab.com/ci/variables/predefined_variables/)
+  # $CI_COMMIT_SHORT_SHA - короткий хэш (8 символов вместо 40)
+
+  # условия, добавлен ENVIRONMENT: сборка только при выбранной ноде (STAGE/PRODUCTION) и ветка
+  rules:
+    # ветка dev, образ с тегом dev_хэш
+    - if: '($ENVIRONMENT == "STAGE" || $ENVIRONMENT == "PRODUCTION") && $CI_COMMIT_REF_NAME == "dev"' # выбрана нода и ветка dev
+      variables:
+        # абсолютный путь образа в репо:тег
+        IMAGE_NAME: "$CI_REGISTRY_IMAGE:dev_$CI_COMMIT_SHORT_SHA"
+
+    # ветка main, образ с тегом main_хэш
+    - if: '($ENVIRONMENT == "STAGE" || $ENVIRONMENT == "PRODUCTION") && $CI_COMMIT_REF_NAME == "main"' # выбрана нода + ветка main
+      variables:
+        # абсолютный путь образа в репо:тег
+        IMAGE_NAME: "$CI_REGISTRY_IMAGE:main_$CI_COMMIT_SHORT_SHA"
+
+# ==============================================================================
+# deploy: runner-shell-deploy деплоит образ на stage/prod по SSH
+# нода определяется выбором ENVIRONMENT в rules этой джобы (STAGE - stage, PRODUCTION - prod)
+# при ENVIRONMENT=N/A - джоба не создается, деплой только ручной, будет сообщение об ошибке
+# образ latest уходит только в registry
+# артефакт создается через mkdir + echo + редиректы выводов команд в docs/deploy.log
+# ==============================================================================
+
+# ==============================================================================
+# update: деплой теперь через docker compose вместо docker run и т.п.
+# чтобы не указывать в универсальном file-шаблоне в GitLab,
+# в пайплане ниже добавлен временный блок в yaml c restart и локальный ports, т.к. проект тестовый,
+# в rules указываем теперь объявленную переменную COMPOSE_TEMPLATE из блока глобальных переменных variables:
+# ==============================================================================
+
+deploy:
+  stage: deploy
+  dependencies: [] # зависимость, отключаем автоматическое скачивание артефактов у предыдущей джобы build_image
+  script:
+    # создаем директорию для артефактов для deploy
+    - mkdir -p docs
+
+    # артефакт deploy, GitLab упакует его в zip как артефакт джобы
+    - echo "deploy log:" > docs/deploy.log
+
+    # берем созданные шаблоны из GitLab (XXX_COMPOSE_TEMPLATE), переменная COMPOSE_TEMPLATE определяется выбором ниже в rules, GitLab подставит переменные
+    - cp "$COMPOSE_TEMPLATE" docker-compose.yml
+
+    # гарантируем перевод строки после шаблона XXX_COMPOSE_TEMPLATE, для временного блока ниже
+    - echo '' >> docker-compose.yml
+
+    # временный блок, не прописан в шаблоне в GitLab
+    # дописываем restart и локальный ports в конец docker-compose.yml
+    - |
+      cat >> docker-compose.yml <<EOF
+          restart: unless-stopped
+          ports:
+            - "127.0.0.1:5000:5000"
+      EOF
+
+    # закидываем заодно полученный compose в артефакты для debug'a и в trace
+    - cp docker-compose.yml docs/docker-compose.yml
+    - cat docker-compose.yml
+
+    # авторизация в GitLab на целевой ноде (stage/prod), через stdin (убрали Warning)
+    - ssh $SSH_USER@$SSH_HOST "echo '$CI_REGISTRY_PASSWORD' | docker login -u '$CI_REGISTRY_USER' --password-stdin $CI_REGISTRY" >> docs/deploy.log 2>&1
+
+    # создаем директорию проекта на ноде
+    - ssh $SSH_USER@$SSH_HOST "mkdir -p ~/$CI_PROJECT_NAME" >> docs/deploy.log 2>&1
+
+    # # останавливаем и удаляем существующий контейнер по имени, независимо от состояния старого docker-compose.yml
+    # - ssh $SSH_USER@$SSH_HOST "docker rm -f $CI_PROJECT_NAME 2>/dev/null || true" >> docs/deploy.log 2>&1
+
+    # копируем compose-файл на ноду (относительный путь)
+    # update: scp вместо rsync, т.к. он есть уже в alpine, не ставим лишний софт
+    - scp ./docker-compose.yml "$SSH_USER@$SSH_HOST:$CI_PROJECT_NAME/" >> docs/deploy.log 2>&1
+
+    # проверяем новый compose-файл на целевой ноде
+    - ssh $SSH_USER@$SSH_HOST "cd ~/$CI_PROJECT_NAME && docker compose config" >> docs/deploy.log 2>&1
+
+    # тянем образ из registry
+    - ssh $SSH_USER@$SSH_HOST "cd ~/$CI_PROJECT_NAME && docker compose pull" >> docs/deploy.log 2>&1
+
+    # запускаем новый контейнер на веточном образе c пробросом портов, указанных в compose
+    - ssh $SSH_USER@$SSH_HOST "cd ~/$CI_PROJECT_NAME && docker compose up -d" >> docs/deploy.log 2>&1
+
+    # получаем статус контейнера с редиректом в deploy.log
+    - ssh $SSH_USER@$SSH_HOST "cd ~/$CI_PROJECT_NAME && docker compose ps" >> docs/deploy.log 2>&1
+
+    # закидываем итоговый лог в trace, иначе этот вывод в trace не попадет
+    - cat docs/deploy.log
+
+  tags:
+    # - runner-shell-deploy # тег раннера для деплоя
+    - docker-shell-runner # update: новый тег docker-раннера в контейнере
+  environment:
+    name: $DEPLOY_ENVIRONMENT # STAGE/PRODUCTION, задается в rules ниже
+
+  # условия, выбор ноды из дропдауна ENVIRONMENT
+  rules:
+    # выбран STAGE - деплой на stage-ноду
+    - if: '$ENVIRONMENT == "STAGE"'
+      variables:
+        SSH_HOST: "stage" # alias из ~/.ssh/config на runner-ноде
+        DEPLOY_ENVIRONMENT: "STAGE" # имя environment для отображения в GitLab UI
+        COMPOSE_TEMPLATE: "$STAGE_COMPOSE_TEMPLATE" # выбор по переменной, указаный в шаблоне GitLab (XXX_COMPOSE_TEMPLATE)
+
+    # выбран PRODUCTION - деплой на prod-ноду
+    - if: '$ENVIRONMENT == "PRODUCTION"'
+      variables:
+        SSH_HOST: "prod" # alias из ~/.ssh/config на runner-ноде
+        DEPLOY_ENVIRONMENT: "PRODUCTION" # имя environment для отображения в GitLab UI
+        COMPOSE_TEMPLATE: "$PRODUCTION_COMPOSE_TEMPLATE" # выбор по переменной, указаный в шаблоне GitLab (XXX_COMPOSE_TEMPLATE)
+
+# ==============================================================================
+# report: после выполнения build_image и deploy забираем готовый artifact.zip артефактов deploy,
+# собранный GitLab из docs/, через /jobs/$DEPLOY_JOB_ID/artifacts и отправляем его в ТГ
+# доп. также забираем full raw trace build и deploy через /trace, пакуем в отдельный full_raw_trace.zip и отправляем также в ТГ
+#
+# https://docs.gitlab.com/ee/api/jobs.html#get-a-log-file
+# https://docs.gitlab.com/ee/api/job_artifacts.html
+# https://docs.gitlab.com/ee/user/project/settings/project_access_tokens.html
+#
+# Для USER_ID, PROJECT_ID и PIPELINE_ID GitLab подставляет данные автоматически при запуске джобы
+# переменная $GITLAB_API_PATH: полный путь API + заголовок PRIVATE-TOKEN
+# переменная $CI_PIPELINES_TOKEN: токен доступа к API для сбора
+#
+# cоздать токен: Settings - Access Tokens - Add new token
+# добавить токен в переменную проекта: Settings - CI/CD - Variables - Add variable - Key:
+# CI_PIPELINES_TOKEN | Value: сам токен (masked, not protected)
+#
+# для отправки в ТГ добавляем в GitLab еще переменные:
+# TELEGRAM_TOKEN: токен бота (masked, not protected)
+# TELEGRAM_CHAT_ID: id канала (not masked, not protected)
+# ==============================================================================
+
+report:
+  stage: report
+  tags:
+    # - runner-shell-deploy # тег раннера для report
+    - docker-shell-runner # update: новый тег docker-раннера в контейнере
+  dependencies: [] # обьявлено явно без значения, не скачиваем артефакты джоб build/deploy автоматически, берем именно через API
+  script:
+    - "mkdir -p docs" # создаем директорию для артефактов для report
+
+    # update: отправляем текстовое сообщение в ТГ с указанием ветки и ноды перед архивами с артефактами
+    - 'curl -s --fail "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" -d "chat_id=$TELEGRAM_CHAT_ID" -d "text=Deploy: $CI_COMMIT_REF_NAME -> $ENVIRONMENT ($CI_COMMIT_SHORT_SHA)"'
+
+    # выносим в переменную полный путь API + заголовок авторизации, с silent режимом и проверкой на сбой
+    - 'GITLAB_API_PATH="curl -s --fail --location --header PRIVATE-TOKEN:$CI_PIPELINES_TOKEN https://gitlab.com/api/v4"'
+
+    # получаем список джоб пайплайна и через jq забираем id build_image и deploy в переменные
+    - 'BUILD_JOB_ID=$($GITLAB_API_PATH/projects/$CI_PROJECT_ID/pipelines/$CI_PIPELINE_ID/jobs | jq -r ''.[] | select(.name == "build_image") | .id'')'
+    - 'DEPLOY_JOB_ID=$($GITLAB_API_PATH/projects/$CI_PROJECT_ID/pipelines/$CI_PIPELINE_ID/jobs | jq -r ''.[] | select(.name == "deploy") | .id'')'
+
+    # забираем готовый архив артефактов deploy, который GitLab сам собрал из docs/deploy.log (артефакт build не нужен, закоментирован, !правим имя архивов)
+    - "$GITLAB_API_PATH/projects/$CI_PROJECT_ID/jobs/$DEPLOY_JOB_ID/artifacts -o docs/artifact.zip"
+    # - $GITLAB_API_PATH/projects/$CI_PROJECT_ID/jobs/$BUILD_JOB_ID/artifacts -o docs/xxxxx_artifacts.zip
+    # - $GITLAB_API_PATH/projects/$CI_PROJECT_ID/jobs/$BUILD_JOB_ID/artifacts -o docs/xxxxx_artifacts.zip
+
+    # доп. команда для упаковки артефактов с обеих джоб в один архив (закоментирован, !правим имя архивов)
+    # - zip -j docs/artifacts.zip docs/build_artifacts.zip docs/deploy_artifacts.zip
+
+    # отправляем полученный artifact.zip в ТГ
+    - 'curl -s --fail -F document=@docs/artifact.zip -F chat_id="$TELEGRAM_CHAT_ID" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendDocument"'
+
+    # дополнительно забираем full raw trace завершенных джоб build и deploy через /trace
+    - "$GITLAB_API_PATH/projects/$CI_PROJECT_ID/jobs/$BUILD_JOB_ID/trace -o docs/raw_build.txt"
+    - "$GITLAB_API_PATH/projects/$CI_PROJECT_ID/jobs/$DEPLOY_JOB_ID/trace -o docs/raw_deploy.txt"
+
+    # пакуем full raw trace в отдельный архив
+    - "zip -j docs/full_raw_trace.zip docs/raw_build.txt docs/raw_deploy.txt"
+
+    # отправляем также полученный архив в ТГ
+    - 'curl -s --fail -F document=@docs/full_raw_trace.zip -F chat_id="$TELEGRAM_CHAT_ID" "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendDocument"'
+
+  # условия, запускаем только когда выбран STAGE/PRODUCTION (как и deploy)
+  rules:
+    - if: '$ENVIRONMENT == "STAGE"'
+    - if: '$ENVIRONMENT == "PRODUCTION"'

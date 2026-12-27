@@ -1,0 +1,32 @@
+# регистрация gitlab раннеров на отдельную ноду (docker-build и shell-deploy)
+---
+# если имя раннера уже есть в config.toml - регистрация пропускается
+#   --url          — default переменная роли
+#   --token        — временная переменная из окружения (export RUNNER_TOKEN_DOCKER и RUNNER_TOKEN_SHELL)
+#   --docker-image — default переменная роли
+
+# проверяем зарегистрированы ли уже раннеры
+- name: Check gitlab-runners are already registered
+  ansible.builtin.shell: grep -q 'name = "{{ item.name }}"' /etc/gitlab-runner/config.toml 2>/dev/null # поиск по полному имени из словаря
+  loop: # список с именами раннеров, executor и именами переменных для токенов
+    - { name: "runner-docker-build", executor: "docker", token: "RUNNER_TOKEN_DOCKER" }
+    - { name: "runner-shell-deploy", executor: "shell", token: "RUNNER_TOKEN_SHELL" }
+  register: runner_check # переменная для регистрации результата цикла
+  changed_when: false # сама проверка ничего не меняет - статус OK
+  failed_when: false # если файла нет или имя не найдено - переходим к регистрации
+
+# регистрируем раннеры (только тот, у кого код возврата rc != 0)
+# lookup - функция ansible для получения данных из внешних источников
+# {{ item.item }} принимается 2 значения в переменную, т.к. цикл на 2 параметра
+- name: Register gitlab-runners (docker-build and shell-deploy)
+  ansible.builtin.command: >
+    gitlab-runner register --non-interactive
+    --url "{{ runner_url }}"
+    --token "{{ lookup('env', item.item.token) }}" # берем нужный токен по имени переменной
+    --name "{{ item.item.name }}" # имя раннера из цикла
+    --executor "{{ item.item.executor }}" # executor из цикла
+    --docker-image "{{ runner_image }}"
+    --docker-volumes /var/run/docker.sock:/var/run/docker.sock
+  loop: "{{ runner_check.results }}" # цикл с результатами, поступившими в назначенную переменную, с параметром ansible ".result"
+  when: item.rc != 0 # условие для цикла, выполнится соответственно только если grep ничего не нашел, код возврат != 0
+  no_log: true # для того чтобы токен не отображался в stdout и логах

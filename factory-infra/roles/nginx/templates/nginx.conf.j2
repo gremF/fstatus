@@ -1,0 +1,103 @@
+# универсальный j2-шаблон c переменными из default и group_vars
+# location /{{ nginx_location }} с basic auth проксирует в контейнер lf-test на 127.0.0.1:5000
+# location /{{ nginx_vault_location }}/ проксирует Vault UI через sub_filter (роль hashicorp)
+# добавлен server 127.0.0.1:8080 со stub_status для nginx_exporter (роль nginx_exporter)
+
+user {{ nginx_user }};
+worker_processes {{ nginx_worker_processes }};
+
+events {
+    worker_connections {{ nginx_worker_connections }};
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+
+    sendfile        on;
+    keepalive_timeout  {{ nginx_keepalive_timeout }};
+
+    server {
+        listen       {{ nginx_listen_port }};
+        server_name  {{ nginx_server_name }};
+
+        # редирект чтобы работало без /
+        location = /{{ nginx_location }} {
+            return 301 /{{ nginx_location }}/;
+        }
+
+        # основной location: http://ip/{{ nginx_location }}/
+        location /{{ nginx_location }}/ {
+            #  http://nginx.org/en/docs/http/ngx_http_auth_basic_module.html
+            auth_basic "Restricted area"; # текст окна авторизации браузера
+            auth_basic_user_file {{ nginx_htpasswd_path }}; # файл с хэшами от модуля htpasswd
+
+            proxy_pass http://127.0.0.1:5000/;
+
+            # стандартные заголовки
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # статические ассеты Vault UI — JS строит пути /ui/... напрямую, без префикса
+        location /ui/ {
+            proxy_pass http://127.0.0.1:8200/ui/;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location /v1/ {
+            proxy_pass http://127.0.0.1:8200/v1/;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # редирект чтобы работало без /
+        location = /{{ nginx_vault_location }} {
+            return 301 /{{ nginx_vault_location }}/ui/;
+        }
+
+        # location Vault UI: http://ip/{{ nginx_vault_location }}/
+        location /{{ nginx_vault_location }}/ {
+            proxy_pass http://127.0.0.1:8200/; # адрес контейнера Vault (роль hashicorp)
+
+            # стандартные заголовки
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+
+            # без сжатия
+            proxy_set_header Accept-Encoding "";
+
+            # переопределяем абсолютные пути Vault в ответах (HTML/JS/CSS)
+            sub_filter_once off;
+            sub_filter_types application/javascript text/javascript text/css;
+
+            # sub_filter '/ui/' '/{{ nginx_vault_location }}/ui/';
+            sub_filter '%2Fui%2F' '%2F{{ nginx_vault_location }}%2Fui%2F';
+
+            # дописываем префикс для редиректов Vault
+            proxy_redirect / /{{ nginx_vault_location }}/;
+            proxy_redirect http://127.0.0.1:8200/ /{{ nginx_vault_location }}/;
+        }
+    }
+
+    # stub_status для nginx_exporter — отдельный server, только локально
+    # https://nginx.org/en/docs/http/ngx_http_stub_status_module.html
+    server {
+        listen 127.0.0.1:8080;
+
+        location /stub_status {
+            stub_status; # встроенный модуль для пердоставления метрик
+            allow 127.0.0.1; # доступ exporter'у, локально
+            deny all; # остальным запрет
+        }
+    }
+}

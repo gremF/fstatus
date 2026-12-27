@@ -1,0 +1,13 @@
+---
+- name: Install and register GitLab runners in docker
+  hosts: runner
+  become: true
+  gather_facts: true
+  # убрали запрос токена
+  # vars_prompt:
+  #   - name: runner_token # переменная для токена из task/main.yml
+  #     prompt: "Enter GitLab runner token: "
+  #     private: true # скрывать ввод токена
+  roles:
+    - install_docker
+    - install_register_gitlab_runner_docker

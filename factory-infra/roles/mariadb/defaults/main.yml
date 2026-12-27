@@ -1,0 +1,4 @@
+---
+# default переменные для mariadb
+# mysql_passwd задан в group_vars/xx/vault.yml через ansible-vault, используется в роли mysql_exporter
+mariadb_ip: 127.0.0.1 # слушаем только локально, в связке с экспортером на ноде

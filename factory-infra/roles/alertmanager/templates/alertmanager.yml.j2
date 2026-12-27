@@ -1,0 +1,50 @@
+global:
+  resolve_timeout: 5m # через сколько AM считает алерт закрытым, если он перестал приходить, отправки уведомлений о разрешении алерта
+
+route:
+  # как группируются перед отправкой уведомлений
+  group_by: ['alertname', 'job', 'env'] # группируем алерты по их имени, джобе (источнику алерта) и по оуружением
+  group_wait: 45s # ждём столько то перед первой отправкой
+  group_interval: 5m # не чаще раз в 5 мин для той же группы, антиспам
+  repeat_interval: 3h # повтор-напоминание, пока алерт активен
+
+  # получатели алерта
+  receiver: 'telegram'
+  routes:
+    # выбрать логику маршрутизации
+
+    # - receiver: 'telegram' # ТГ получает все алерты
+    #   continue: true # не останавливаться - отправить ещё и в email
+    # - receiver: 'email' # почта получает все алерты
+
+    - receiver: telegram # critical идет в ТГ
+      matchers: ['severity="critical"']
+    - receiver: email # warning идет в Email
+      matchers: ['severity="warning"']
+
+# параметры получателей
+receivers:
+
+  # Telegram
+  - name: telegram
+    telegram_configs:
+      - api_url: 'https://api.telegram.org'
+        bot_token: '{{ am_bot_token }}' # токен бота
+        chat_id: {{ am_chat_id }} # id чата, у группы начинается с -
+        parse_mode: 'HTML' # форма сообщения алерта
+        send_resolved: true # отправлять уведомление и о разрешении алерта
+        message: "{% raw %}{{ if eq .Status \"firing\" }}🔥 Внимание!{{ else }}✅ Решено!{{ end }} <b>{{ .Status | toUpper }}</b>: {{ .CommonLabels.alertname }}{{ range .Alerts }}\n{{ .Annotations.description }}{{ end }}{% endraw %}" # статус + имя + описание
+
+  # Email (Yandex)
+  - name: email
+    email_configs:
+      - smarthost: '{{ alertmanager_smtp_addr }}' # порт 587 STARTTLS
+        from: '{{ alertmanager_smtp_addr_from }}' # логин Yandex
+        auth_username: '{{ alertmanager_smtp_login }}' # логин SMTP, полный ящик
+        auth_password: '{{ am_smtp_passwd }}' # пароль приложений
+        to: '{{ alertmanager_smtp_addr_to }}' # получатель, несколько через запятую
+        require_tls: true # обязательный STARTTLS
+        send_resolved: true # отправлять уведомление и о разрешении алерта
+        html: '{% raw %}{{ template "email.default.html" . }}{% endraw %}' # тело письма, HTML-шаблон AM
+        headers:
+          subject: '{% raw %}[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}{% endraw %}' # тема: статус + имя алерта

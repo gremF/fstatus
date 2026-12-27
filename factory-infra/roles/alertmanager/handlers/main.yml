@@ -1,0 +1,31 @@
+---
+# выполняется только тогда, когда другая задача сообщила о запуске через notify
+# выполняется только один раз даже при нескольких вызовах и в конце плейбука
+
+# # мягкий reload конфига alertmanager
+# - name: Reload alertmanager config # в notify ссылается с учетом регистра
+#   ansible.builtin.command: "docker kill -s HUP {{ alertmanager_container_name }}"
+#   changed_when: false # статус ansible changed только от реальных изменений в template, не от reload
+#   become: true
+
+# recreate контейнера alertmanager при изменении его compose.yaml
+- name: Restart alertmanager container
+  community.docker.docker_compose_v2:
+    project_src: "{{ alertmanager_dir }}"
+    state: present
+    recreate: always # пересоздание контейнера
+  become: true
+
+# мягкий reload конфига/правил prometheus
+- name: Reload prometheus config
+  ansible.builtin.command: docker kill -s HUP prometheus
+  changed_when: false # статус ansible changed только от реальных изменений в template, не от reload
+  become: true
+
+# recreate контейнера prometheus при изменении его compose.yaml
+- name: Restart prometheus container
+  community.docker.docker_compose_v2:
+    project_src: "{{ prometheus_dir }}"
+    state: present
+    recreate: always
+  become: true

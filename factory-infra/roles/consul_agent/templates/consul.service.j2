@@ -1,0 +1,21 @@
+[Unit]
+Description=Consul Agent
+Documentation=https://www.consul.io/
+# требуем сеть, агент не заведется без master
+Requires=network-online.target
+After=network-online.target
+
+[Service]
+# подтягиваем все конфиги из каталога
+ExecStart={{ consul_agent_bin }} agent -config-dir={{ consul_agent_config_dir }}
+# мягкая перезагрузка, перечитывание конфигов
+ExecReload=/bin/kill -HUP $MAINPID
+# рестарт юнита при падении
+Restart=on-failure
+User={{ consul_agent_user }}
+Group={{ consul_agent_group }}
+# контроль FD, кол-во gossip-соединений
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+---
+# прописываем пользователя по умолчанию тут или переопределяем переменные выше по приоритету
+user_name: "fstatus"
+user_home: "/home/{{ user_name }}"
+user_shell: "/bin/bash"
+user_comment: ""

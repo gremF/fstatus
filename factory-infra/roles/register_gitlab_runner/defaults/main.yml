@@ -1,0 +1,4 @@
+# адрес и образ для jobs
+---
+runner_url: "https://gitlab.com/"
+runner_image: "docker:27-cli"

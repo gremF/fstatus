@@ -1,0 +1,155 @@
+---
+# !секреты для ТГ и Email (am_bot_token, am_chat_id, am_smtp_passwd) задаются в group_vars/xx/vault.yml через ansible-vault
+# соответственно если не заданы - останавливаем плей с сообщением
+- name: Stop playbook if alertmanager secrets are missing
+  ansible.builtin.fail:
+    msg: "Секреты для алертов не заданы в group_vars"
+  when: >
+    (am_bot_token | default('') | length == 0) or
+    (am_chat_id | default('') | string | length == 0) or
+    (am_smtp_passwd | default('') | length == 0)
+
+- name: Deploy alertmanager
+  block:
+    # создаем директорию для контейнера
+    - name: Create alertmanager base directory
+      ansible.builtin.file:
+        path: "{{ alertmanager_dir }}" # указываем путь, default переменная
+        state: directory # тип
+        owner: root
+        group: root
+        mode: "0755"
+
+    # создаем директорию data
+    - name: Create alertmanager data directory
+      ansible.builtin.file:
+        path: "{{ alertmanager_dir }}/data" # default переменная
+        state: directory
+        owner: "{{ alertmanager_uid }}" # default переменная
+        group: "{{ alertmanager_gid }}" # default переменная
+        mode: "0750"
+
+    # создаем конфиг alertmanager.yml с секретами из vault, backup при изменениях и пересозданием через notify
+    - name: Deploy alertmanager.yml
+      ansible.builtin.template:
+        src: alertmanager.yml.j2
+        dest: "{{ alertmanager_dir }}/alertmanager.yml" # default переменная
+        owner: root
+        group: "{{ alertmanager_gid }}" # RO
+        mode: "0640" # конфиг с секретами, права на чтение через группу
+        backup: true # бекап в случае изменений с рестартом контейнера через notify
+      no_log: true # секреты не отображаются в логах ansible
+      notify:
+        - Restart alertmanager container # пересоздаем контейнер дабы не остался старый конфиг после ansible, т.к. сонфиг идет отдельно с templates
+
+    # создаем compose.yaml с backup'ом при изменениях и с пересозданием контейнера через notify
+    - name: Deploy alertmanager compose.yaml
+      ansible.builtin.template:
+        src: compose.yaml.j2
+        dest: "{{ alertmanager_dir }}/compose.yaml" # default переменная
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true # бекап в случае изменений с рестартом контейнера через notify
+      notify:
+        - Restart alertmanager container
+  become: true
+
+# !!! Стек мониторинга должен развертываться однородно: Prometheus УЖЕ стоит на той же ноде, по тому же пути, c тем же пользователем
+# интегрируем alertmanager в Prometheus
+- name: Add Alertmanager configuration to Prometheus
+  block:
+    # создаем директорию alerts с  uid/gid что и у alertmanager
+    - name: Create prometheus alerts directory
+      ansible.builtin.file:
+        path: "{{ prometheus_dir }}/alerts"
+        state: directory
+        owner: "{{ prometheus_uid }}" # тот же uid/gid что и alertmanager
+        group: "{{ prometheus_gid }}"
+        mode: "0750"
+
+    # закидываем групповые правила алертов из templates/xxx.yml.j2 (stage/prod)
+    - name: Deploy alert rules (stage)
+      ansible.builtin.template:
+        src: stage.yml.j2 # templates/stage.yml.j2
+        dest: "{{ prometheus_dir }}/alerts/stage.yml"
+        owner: "{{ prometheus_uid }}"
+        group: "{{ prometheus_gid }}"
+        mode: "0640"
+        backup: true
+      notify:
+        - Reload prometheus config # мягкий reload правил
+
+    - name: Deploy alert rules (prod)
+      ansible.builtin.template:
+        src: prod.yml.j2 # templates/prod.yml.j2
+        dest: "{{ prometheus_dir }}/alerts/prod.yml"
+        owner: "{{ prometheus_uid }}"
+        group: "{{ prometheus_gid }}"
+        mode: "0640"
+        backup: true
+      notify:
+        - Reload prometheus config # мягкий reload правил
+
+    # закидываем полный конфиг prometheus.yml из templates/prometheus.yml.j2
+    - name: Deploy prometheus.yml
+      ansible.builtin.template:
+        src: prometheus.yml.j2 # templates/prometheus.yml.j2
+        dest: "{{ prometheus_dir }}/prometheus.yml"
+        owner: root
+        group: "{{ prometheus_gid }}"
+        mode: "0640"
+        backup: true
+      notify:
+        - Restart prometheus container # пересоздаем контейнер дабы не остался старый конфиг после ansible, т.к. сонфиг идет отдельно с templates
+
+    # закидываем полный compose.yaml из templates/prometheus_compose.yaml.j2
+    - name: Deploy prometheus compose.yaml
+      ansible.builtin.template:
+        src: prometheus_compose.yaml.j2 # templates/prometheus_compose.yaml.j2
+        dest: "{{ prometheus_dir }}/compose.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      notify:
+        - Restart prometheus container # пересоздаем контейнер после изменения compose.yaml
+  become: true
+
+# создаем контейнер alertmanager, если его нет или поднимаем остановленный
+- name: Ensure alertmanager container is running
+  community.docker.docker_compose_v2:
+    project_src: "{{ alertmanager_dir }}" # default переменная
+    state: present # создаёт и поднимает контейнер
+    recreate: never # не пересоздавать
+  become: true
+
+# поднимаем контейнер prometheus, если остановлен
+- name: Ensure prometheus container is running
+  community.docker.docker_compose_v2:
+    project_src: "{{ prometheus_dir }}"
+    state: present # создаёт и поднимает контейнер
+    recreate: never
+  become: true
+
+# проверка что контейнер alertmanager запущен
+- name: Check alertmanager container exists
+  community.docker.docker_container_info:
+    name: "{{ alertmanager_container_name }}" # имя контейнера, default переменная
+  register: check_alertmanager
+  changed_when: false # проверка ничего не меняет, статус ansible ок
+
+# проверка что контейнер  prometheus запущен
+- name: Check prometheus container exists
+  community.docker.docker_container_info:
+    name: prometheus # имя контейнера prometheus, ставился предварительно
+  register: check_prometheus
+  changed_when: false # проверка ничего не меняет, статус ansible ок
+
+# сообщаем о результатах проверки
+- name: Message check result
+  ansible.builtin.debug:
+    # true - контейнер запущен
+    msg:
+      - "Alertmanager запущен: {{ check_alertmanager.container.State.Running if check_alertmanager.container is not none else 'контейнер не найден' }}"
+      - "Prometheus запущен: {{ check_prometheus.container.State.Running if check_prometheus.container is not none else 'контейнер не найден' }}"

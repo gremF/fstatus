@@ -1,0 +1,13 @@
+# ansible роли
+# roles
+
+# логи и кеш фактов
+*.log
+.cache/
+
+# секреты
+vault.secrets
+known_hosts
+
+# Ansible
+*.retry

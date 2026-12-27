@@ -1,0 +1,11 @@
+---
+# таргет-файл для джобы mysql (mysql_*.yaml в prometheus/hosts)
+- targets:
+  #  - {{ ansible_facts['default_ipv4']['address'] }}:{{ mysql_exporter_metrics_port }} # IP ноды с портом экспортера через ansible_facts и переменные
+    - {{ inventory_hostname }}:{{ mysql_exporter_metrics_port }} #  имя ноды вместо IP через default перенную, а резолвится имя через extra_hosts в compose.yaml
+  labels:
+    hostname: {{ inventory_hostname }} # имяноды, default переменная
+    env: stage # окружение из inventory (test/stage/prod)
+    role: web # роль ноды
+    group: web # группа ноды
+    project: infra # имя проекта

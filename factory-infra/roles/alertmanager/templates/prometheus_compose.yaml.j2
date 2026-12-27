@@ -1,0 +1,67 @@
+services:
+  prometheus:
+    image: "prom/prometheus:{{ prometheus_version }}" # фикс. тег
+    container_name: {{ prometheus_container_name }} # имя контейнера
+    restart: always # автостарт после перезагрузки
+    user: "{{ prometheus_uid }}:{{ prometheus_gid }}" # пользователь внутри образа
+    ports: # UI/API (закомментировать при Traefik)
+      - "9090:9090"
+    volumes:
+      - {{ prometheus_dir }}/prometheus.yml:/etc/prometheus/prometheus.yml:ro # конфиг только чтение
+      - {{ prometheus_dir }}/data:/prometheus:rw # данные, не забываем chown -R 65534:65534 /xxx/data
+      - {{ prometheus_dir }}/hosts:/etc/prometheus/file_sd:ro # файлы таргетов, только чтение
+      - {{ prometheus_dir }}/alerts:/etc/prometheus/alerts:ro # правила для алертов
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=64m # временный каталог
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "2.0"
+          pids: 256
+        reservations:
+          memory: 256M
+          cpus: "0.5"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml' # конфиг
+      - '--storage.tsdb.path=/prometheus' # локальная TSDB внутри контейнера, должна совпадать с volume
+      - '--storage.tsdb.retention.time=7d' # срок хранения как резерв помимо VM
+      - '--web.enable-lifecycle' # для перзагразки конфига через API POST, без рестарта
+    extra_hosts: # hostname нод внутри контейнера (резолвим)
+{% for host in prometheus_extra_hosts | default([]) %}
+      - "{{ host }}"
+{% endfor %}
+    networks:
+      - monitoring # общая внут.сеть с VM
+      # - proxy # общая external сеть с Traefik
+
+    # Traefik
+    # labels:
+    #   - "traefik.enable=true"
+    #   - "traefik.http.routers.prometheus-secure.entrypoints=https" # точка входа HTTPS
+    #   - "traefik.http.routers.prometheus-secure.rule=Host(`prom.gremf.ru`)" # domain
+    #   - "traefik.http.routers.prometheus-secure.tls=true" # вкл. TLS
+    #   - "traefik.http.routers.prometheus-secure.service=prometheus" # привязка роутера к prometheus
+    #   # → Для доступа извне (публичный):
+    #   # - "traefik.http.routers.prometheus-secure.middlewares=rate-limit@file,default-headers@file"
+    #   # → Только локально (закрытый):
+    #   # в Traefik добавлен /config/prometheus-basic-auth.yaml
+    #   - "traefik.http.routers.prometheus-secure.middlewares=default-whitelist@file,prometheus-basic-auth@file,default-headers@file"
+    #   - "traefik.http.services.prometheus.loadbalancer.server.port=9090" # внутренний порт контейнера
+    #   - "traefik.docker.network=proxy" # сеть Traefik'a
+
+# сеть monitoring создается вместе с контейнером
+networks:
+  monitoring:
+    external: true
+
+# для Tarefik
+# networks:
+#   proxy:
+#     name: proxy
+#     external: true # внеш. сеть создана заранее

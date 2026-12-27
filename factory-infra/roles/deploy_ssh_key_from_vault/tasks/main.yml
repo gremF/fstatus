@@ -1,0 +1,64 @@
+---
+# роль берет ВСЕ SSH ключи из секрета Vault или фильтрует по key_name если задано в group_vars
+# на какую ноду записывать — определяет inventory
+
+# читаем ВСЕ SSH public keys из Vault
+- name: Read SSH public keys from Vault
+  community.docker.docker_container_exec:
+    container: hashicorp-vault # имя контейнера с Vault (создаётся ролью hashicorp)
+    argv: ["vault", "kv", "get", "-mount=kv", "-format=json", "{{ vault_ssh_keys_path }}"] # переменная пути до секретов c ключами в Vault, из default или group_vars
+    env:
+      VAULT_TOKEN: "{{ vault_root_token }}" # зашифрованный token от Vault из group_vars/xx/vault.yml
+  register: ssh_keys # получаем данные в переменную
+  changed_when: false # чтение ничего не меняет на ноде, статус ok
+  failed_when: false # оставляем — чтобы различить sealed (пропускаем) и другие ошибки (fail) ниже
+  no_log: true # ключи не отображаются в логах ansible, хоть и public
+
+# сообщаем если Vault не распечатан по условию через обьявленную переменную ssh_keys
+- name: Message if Vault is sealed
+  ansible.builtin.debug:
+    msg: "Vault не распечатан (sealed). Деплой SSH ключей пропущен. Распечатайте Vault через UI и перезапустите данную роль."
+  when: ssh_keys.rc != 0 and 'sealed' in (ssh_keys.stderr | default('') | lower) # условие: данные не получены и в stderr есть слово "sealed"
+
+# останавливаем плей при любой ошибке чтения, кроме sealed
+- name: Fail if Vault read failed (not sealed)
+  ansible.builtin.fail: # модуль принудительно останавливает плей с ошибкой, если условие when выполняется
+    msg: "Ошибка чтения из Vault, но он распечатан: {{ ssh_keys.stderr | default('нет stderr') }}. Проверьте на другие причины (доступность, корректность токена, прав доступа, путь к секрету)."
+  when: ssh_keys.rc != 0 and 'sealed' not in (ssh_keys.stderr | default('') | lower) # условие: данные не получены и в stderr нет слова "sealed"
+
+# выполняем остальные задачи только если Vault успешно прочитан
+- name: Deploy SSH keys
+  when: ssh_keys.rc == 0
+  block:
+    # проверяем существует ли пользователь, если нет — создаём с домашней директорией
+    - name: Ensure user exists
+      ansible.builtin.user:
+        name: "{{ ssh_vault_user }}"
+        home: "{{ ssh_vault_user_home }}"
+        shell: "{{ ssh_vault_user_shell }}"
+        create_home: true
+        state: present
+
+    # создаём .ssh директорию с правами, если её ещё нет
+    - name: Create .ssh directory
+      ansible.builtin.file:
+        path: "{{ ssh_vault_dir_path }}" # путь из defaults или group_vars
+        state: directory # тип: директория
+        owner: "{{ ssh_vault_user }}" # владелец, пользователь, из defaults или group_vars
+        group: "{{ ssh_vault_user }}" # группа, тот же пользователь, из defaults или group_vars
+        mode: "0700" # только для владельца
+
+    # деплоим ключи из Vault в authorized_keys
+    # если key_name пусто — берём ВСЕ поля из секрета Vault, если задано — только это поле
+    - name: Deploy SSH public keys to authorized_keys
+      ansible.builtin.lineinfile: # модуль для работы с отдельными строками в файле
+        path: "{{ ssh_vault_dir_path }}/authorized_keys" # путь к файлу authorized_keys
+        line: "{{ item }}" # текущий публичный ключ из цикла
+        create: true # создать файл если не существует
+        owner: "{{ ssh_vault_user }}"
+        group: "{{ ssh_vault_user }}"
+        mode: "0600" # только для владельца
+      # если key_name пусто — все значения, иначе только нужное поле
+      loop: "{{ (ssh_keys.stdout | from_json).data.data.values() | list if (key_name | default('')) == '' else [ (ssh_keys.stdout | from_json).data.data[key_name] ] }}"
+      when: ssh_keys.rc == 0 # условие, записываем только если чтение из Vault прошло успешно
+      no_log: true # ключи не отображаются в логах ansible, хоть и public

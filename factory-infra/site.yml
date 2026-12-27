@@ -1,0 +1,6 @@
+---
+# общий плейбук: через import_playbook подключаем servers.yml для нужных групп/нод
+# выбор группы/ноды при запуске: -e TARGET=stage|prod|runner|observability или --limit/--tags
+- import_playbook: servers.yml
+  vars:
+    TARGET: all # единый прогон по всем нодам
